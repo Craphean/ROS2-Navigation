@@ -99,7 +99,7 @@ bt_navigator:
 
 controller_server:
   ros__parameters:
-    controller_frequency: 20.0
+    controller_frequency: 12.5
     # Local costmap publishes at 5 Hz; under load one update can take 0.7 s and
     # a 0.3 s wait aborted the control loop before MPPI ever ran.
     costmap_update_timeout: 1.0
@@ -132,8 +132,8 @@ controller_server:
     general_goal_checker:
       stateful: true
       plugin: "nav2_controller::SimpleGoalChecker"
-      xy_goal_tolerance: 0.25
-      yaw_goal_tolerance: 0.52
+      xy_goal_tolerance: 0.45
+      yaw_goal_tolerance: 3.14
       path_length_tolerance: 1.0
     PathHandler:
       plugin: "nav2_controller::FeasiblePathHandler"
@@ -146,21 +146,21 @@ controller_server:
       reject_unit_path: false
     FollowPath:
       plugin: "nav2_mppi_controller::MPPIController"
-      time_steps: 56
-      model_dt: 0.05
+      time_steps: 28
+      model_dt: 0.08
       model_delay_vx: 0.0
       model_delay_vy: 0.0
       model_delay_wz: 0.0
-      batch_size: 2000
+      batch_size: 800
       open_loop: false
       ax_max: 3.0
       ax_min: -3.0
       ay_max: 3.0
       ay_min: -3.0
       az_max: 3.5
-      vx_std: 0.2
+      vx_std: 0.25
       vy_std: 0.2
-      wz_std: 0.4
+      wz_std: 0.45
       vx_max: 0.5
       vx_min: -0.35
       vy_max: 0.5
@@ -168,8 +168,8 @@ controller_server:
       iteration_count: 1
       temperature: 0.3
       gamma: 0.015
-      visualize: true
-      publish_optimal_trajectory: true
+      visualize: false
+      publish_optimal_trajectory: false
       regenerate_noises: true
       motion_model: "diff_drive"
       diff_drive:
@@ -201,21 +201,21 @@ controller_server:
         enabled: true
         cost_power: 1
         cost_weight: 9.0
-        threshold_to_consider: 1.4
+        threshold_to_consider: 0.65
       GoalAngleCritic:
-        enabled: true
+        enabled: false
         cost_power: 1
         cost_weight: 3.0
         threshold_to_consider: 0.5
       PreferForwardCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 5.0
+        cost_weight: 8.0
         threshold_to_consider: 0.5
       CostCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 2.5
+        cost_weight: 1.8
         near_collision_cost: 253
         critical_cost: 300.0
         consider_footprint: false
@@ -225,7 +225,7 @@ controller_server:
       PathAlignCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 9.0
+        cost_weight: 6.0
         max_path_occupancy_ratio: 0.05
         trajectory_point_step: 4
         threshold_to_consider: 0.5
@@ -234,9 +234,9 @@ controller_server:
       PathFollowCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 5.0
-        offset_from_furthest: 5
-        threshold_to_consider: 1.4
+        cost_weight: 14.0
+        offset_from_furthest: 8
+        threshold_to_consider: 1.0
       PathAngleCritic:
         enabled: true
         cost_power: 1
@@ -263,8 +263,8 @@ local_costmap:
       global_frame: odom
       robot_base_frame: base_link
       rolling_window: true
-      width: 3
-      height: 3
+      width: 4
+      height: 4
       resolution: 0.05
       robot_radius: 0.22
       plugins: ["voxel_layer", "inflation_layer"]
@@ -279,8 +279,8 @@ local_costmap:
         plugin: "nav2_costmap_2d::InflationLayer"
         # 0.70 m around every obstacle boxed the 0.22 m robot into corners:
         # MPPI then commanded zero and the goal timed out in place.
-        cost_scaling_factor: 8.0
-        inflation_radius: 0.45
+        cost_scaling_factor: 10.0
+        inflation_radius: 0.36
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -290,12 +290,29 @@ local_costmap:
         z_voxels: 40
         max_obstacle_height: 2.0
         mark_threshold: 0
-        observation_sources: scan points
+        observation_sources: scan points teammates
+        # M3 layer-1 deconfliction: coordinator publishes /<ns>/teammates_cloud at
+        # 5 Hz (teammate footprint + 2 s of planned path, z=0.17 m) plus a 24-pt
+        # clearing ring at r=2.85 m so vacated teammate cells are raytrace-cleared
+        # every update (no ghost trails).  Points beyond 2.5 m never mark.
+        teammates:
+          topic: teammates_cloud
+          data_type: "PointCloud2"
+          marking: true
+          clearing: true
+          min_obstacle_height: 0.05
+          max_obstacle_height: 1.5
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.15
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          observation_persistence: 0.4
+          expected_update_rate: 0.0
         points:
           topic: points
           data_type: "PointCloud2"
-          min_obstacle_height: 0.05
-          max_obstacle_height: 2.0
+          min_obstacle_height: 0.08
+          max_obstacle_height: 0.65
           # Marking only: the 23k-point 3D cloud is far too expensive to raytrace
           # every local update (it also competes with the controller at 20 Hz).
           # Near-field clearing is already handled by the `scan` source below.
@@ -338,7 +355,7 @@ global_costmap:
       robot_radius: 0.22
       resolution: 0.05
       track_unknown_space: true
-      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      plugins: ["static_layer", "obstacle_layer", "points_layer", "inflation_layer"]
       filters: ["keepout_filter", "speed_filter"]
       keepout_filter:
         plugin: "nav2_costmap_2d::KeepoutFilter"
@@ -381,9 +398,34 @@ global_costmap:
           raytrace_min_range: 0.0
           obstacle_max_range: 5.0
           obstacle_min_range: 0.0
+      points_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        # Marks static 3D overhanging obstacles (desks, partitions, railings,
+        # shelves at z in [0.22, 0.65] m — strictly above the 0.15 m robot
+        # chassis/teammates and 2D scan plane) so NavfnPlanner routes around
+        # 3D barriers that local_costmap's voxel_layer treats as lethal.
+        # Marking-only (clearing: false) avoids expensive 3D raytracing on the
+        # large global costmap (< 1 ms per update).
+        observation_sources: points
+        points:
+          topic: points
+          data_type: "PointCloud2"
+          min_obstacle_height: 0.22
+          max_obstacle_height: 0.65
+          clearing: false
+          marking: true
+          raytrace_max_range: 0.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 6.0
+          obstacle_min_range: 0.25
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_subscribe_transient_local: true
+        # M3 / TODO #12: plan on the SE(2)-fused team map reprojected into this
+        # robot's local map frame (published by se2_map_merge_node).  With
+        # USE_SE2_MERGE=false the launcher rewrites this back to `map`.
+        map_topic: shared_map
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 8.0
@@ -585,9 +627,9 @@ collision_monitor:
       # FootprintStop, so behaviour is unchanged.
       points: "[[0.23, 0.18], [0.23, -0.18], [-0.23, -0.18], [-0.23, 0.18]]"
       action_type: "approach"
-      time_before_collision: 0.6
+      time_before_collision: 0.30
       simulation_time_step: 0.1
-      min_points: 6
+      min_points: 10
       visualize: false
       enabled: true
     observation_sources: ["scan"]
@@ -790,6 +832,130 @@ robot1:
       occupancy_threshold: 0.1
 
 robot2:
+  slam_toolbox:
+    ros__parameters:
+      solver_plugin: solver_plugins::CeresSolver
+      ceres_linear_solver: SPARSE_NORMAL_CHOLESKY
+      ceres_preconditioner: SCHUR_JACOBI
+      ceres_trust_strategy: LEVENBERG_MARQUARDT
+      ceres_dogleg_type: TRADITIONAL_DOGLEG
+      ceres_loss_function: None
+      odom_frame: odom
+      map_frame: map
+      base_frame: base_footprint
+      scan_topic: scan
+      use_map_saver: true
+      mode: mapping
+      debug_logging: false
+      throttle_scans: 2
+      transform_publish_period: 0.02
+      map_update_interval: 1.0
+      resolution: 0.05
+      # Stamp map->odom with "now" so a lookup at the latest odom time does not
+      # fail as extrapolation a few milliseconds into the future.
+      restamp_tf: true
+      min_laser_range: 0.0
+      max_laser_range: 20.0
+      minimum_time_interval: 0.15
+      transform_timeout: 0.5
+      tf_buffer_duration: 30.0
+      stack_size_to_use: 40000000
+      enable_interactive_mode: true
+      use_scan_matching: true
+      use_scan_barycenter: true
+      minimum_travel_distance: 0.1
+      minimum_travel_heading: 0.15
+      check_min_dist_and_heading_precisely: false
+      scan_buffer_size: 10
+      scan_buffer_maximum_scan_distance: 10.0
+      link_match_minimum_response_fine: 0.1
+      link_scan_maximum_distance: 1.5
+      loop_search_maximum_distance: 6.0
+      do_loop_closing: true
+      loop_match_minimum_chain_size: 8
+      loop_match_maximum_variance_coarse: 3.0
+      loop_match_minimum_response_coarse: 0.4
+      loop_match_minimum_response_fine: 0.55
+      correlation_search_space_dimension: 1.2
+      correlation_search_space_resolution: 0.02
+      correlation_search_space_smear_deviation: 0.1
+      loop_search_space_dimension: 8.0
+      loop_search_space_resolution: 0.05
+      loop_search_space_smear_deviation: 0.03
+      distance_variance_penalty: 0.25
+      angle_variance_penalty: 1.0
+      fine_search_angle_offset: 0.00349
+      coarse_search_angle_offset: 0.349
+      coarse_angle_resolution: 0.0349
+      minimum_angle_penalty: 0.9
+      minimum_distance_penalty: 0.5
+      use_response_expansion: true
+      min_pass_through: 2
+      occupancy_threshold: 0.1
+
+robot3:
+  slam_toolbox:
+    ros__parameters:
+      solver_plugin: solver_plugins::CeresSolver
+      ceres_linear_solver: SPARSE_NORMAL_CHOLESKY
+      ceres_preconditioner: SCHUR_JACOBI
+      ceres_trust_strategy: LEVENBERG_MARQUARDT
+      ceres_dogleg_type: TRADITIONAL_DOGLEG
+      ceres_loss_function: None
+      odom_frame: odom
+      map_frame: map
+      base_frame: base_footprint
+      scan_topic: scan
+      use_map_saver: true
+      mode: mapping
+      debug_logging: false
+      throttle_scans: 2
+      transform_publish_period: 0.02
+      map_update_interval: 1.0
+      resolution: 0.05
+      # Stamp map->odom with "now" so a lookup at the latest odom time does not
+      # fail as extrapolation a few milliseconds into the future.
+      restamp_tf: true
+      min_laser_range: 0.0
+      max_laser_range: 20.0
+      minimum_time_interval: 0.15
+      transform_timeout: 0.5
+      tf_buffer_duration: 30.0
+      stack_size_to_use: 40000000
+      enable_interactive_mode: true
+      use_scan_matching: true
+      use_scan_barycenter: true
+      minimum_travel_distance: 0.1
+      minimum_travel_heading: 0.15
+      check_min_dist_and_heading_precisely: false
+      scan_buffer_size: 10
+      scan_buffer_maximum_scan_distance: 10.0
+      link_match_minimum_response_fine: 0.1
+      link_scan_maximum_distance: 1.5
+      loop_search_maximum_distance: 6.0
+      do_loop_closing: true
+      loop_match_minimum_chain_size: 8
+      loop_match_maximum_variance_coarse: 3.0
+      loop_match_minimum_response_coarse: 0.4
+      loop_match_minimum_response_fine: 0.55
+      correlation_search_space_dimension: 1.2
+      correlation_search_space_resolution: 0.02
+      correlation_search_space_smear_deviation: 0.1
+      loop_search_space_dimension: 8.0
+      loop_search_space_resolution: 0.05
+      loop_search_space_smear_deviation: 0.03
+      distance_variance_penalty: 0.25
+      angle_variance_penalty: 1.0
+      fine_search_angle_offset: 0.00349
+      coarse_search_angle_offset: 0.349
+      coarse_angle_resolution: 0.0349
+      minimum_angle_penalty: 0.9
+      minimum_distance_penalty: 0.5
+      use_response_expansion: true
+      min_pass_through: 2
+      occupancy_threshold: 0.1
+
+robot4:
   slam_toolbox:
     ros__parameters:
       solver_plugin: solver_plugins::CeresSolver

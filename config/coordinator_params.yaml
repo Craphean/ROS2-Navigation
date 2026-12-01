@@ -8,17 +8,19 @@ multi_robot_coordinator:
 
     # --- Legacy frontier / auction parameters ---
     # Frequency of the coordination cycle (Hz)
-    rate_hz: 0.5
+    rate_hz: 1.0
+    # Planner mode: "default" (Lite-HMRE / ablations), "cure" (T-ASE 2024), or "mmpf" (SMMR-Explore RA-L 2021)
+    planner_mode: "default"
     # Minimum number of frontier cells to form a valid cluster
     min_frontier_size: 5
     # Utility weights: Utility = gain_scale * size - potential_scale * dist - orientation_scale * angle
-    gain_scale: 1.0
-    potential_scale: 2.0
+    gain_scale: 2.0
+    potential_scale: 1.8
     orientation_scale: 0.5
     # Minimum distance (meters) between two robots' targets to avoid conflict
     exclusion_radius: 1.5
     # Maximum time (seconds) allowed for a single navigation goal before cancelling
-    goal_timeout: 90.0
+    goal_timeout: 35.0
     # Number of failures before an unreachable frontier is permanently blacklisted
     blacklist_retry_limit: 2
     # Radius around a blacklisted point to ignore (meters)
@@ -46,9 +48,9 @@ multi_robot_coordinator:
     voxel_max_z: 2.0
     voxel_min_points_per_column: 3
     voxel_max_points: 400000
-    voxel_update_period: 2.0
+    voxel_update_period: 5.0
     gain_3d_window_radius: 1.5
-    gain_3d_scale: 40.0
+    gain_3d_scale: 1.8
     gain_3d_density_weight: 0.30
     gain_3d_unknown_weight: 0.35
     gain_3d_floating_weight: 0.15
@@ -64,11 +66,11 @@ multi_robot_coordinator:
 
     # --- Local / Global hierarchical scheduling ---
     local_scheduling_enable: true
-    local_radius: 6.0
-    local_max_waypoints: 6
-    local_min_spacing: 1.2
-    local_max_tour_length: 10.0
-    local_tour_score_dist_weight: 1.0
+    local_radius: 8.0
+    local_max_waypoints: 3
+    local_min_spacing: 2.5
+    local_max_tour_length: 12.0
+    local_tour_score_dist_weight: 1.2
     local_release_unselected: false
     local_release_cooldown: 5.0
     local_release_score_penalty: 0.7
@@ -78,19 +80,23 @@ multi_robot_coordinator:
     global_roi_min: 0.05
     global_roi_scale: 5.0
     global_max_distance: 0.0
-    global_max_candidates: 8
+    global_max_candidates: 48
 
     # --- Tour dispatch / supervision ---
-    use_through_poses: true
+    # Receding-horizon open-TSP dispatch via NavigateToPose prevents driving
+    # blindly through stale waypoints already cleared by the 12 m 3D LiDAR.
+    use_through_poses: false
     through_poses_fail_limit: 2
     action_wait_sec: 2.0
     tf_wait_sec: 0.1
     tour_timeout_per_waypoint: 25.0
-    tour_stall_window: 12.0
-    tour_stall_min_translation: 0.10
-    tour_stall_min_progress: 0.20
+    tour_stall_window: 7.0
+    tour_stall_min_translation: 0.25
+    tour_stall_min_progress: 0.25
     tour_rewrite_on_invalidation: true
     tour_max_rewrites: 2
+    lookahead_handoff_dist: 0.90
+    invalidation_grace_sec: 3.0
 
     # --- Out-of-bounds self recovery ---
     # The global costmap is exactly as large as a robot's SLAM map, so a robot
@@ -101,8 +107,8 @@ multi_robot_coordinator:
     # uses the rolling local costmap) so it can plan again.
     backup_recovery_enable: true
     backup_distance: 0.40
-    backup_speed: 0.06
-    backup_cooldown: 20.0
+    backup_speed: 0.15
+    backup_cooldown: 15.0
 
     # --- Residual blind-spot cleanup ---
     residual_enable: true
@@ -141,3 +147,32 @@ multi_robot_coordinator:
     # of re-auctioning the same frontier and logging "Action server not ready!"
     # at the coordination rate.
     nav_outage_warn_period: 15.0
+
+    # --- M3: C++17 geometric kernel (_geom_kernel, pybind11) ---
+    # Bounded multi-source Dijkstra on the merged map replaces Euclidean
+    # distance in auction / tour costs (falls back to Euclidean if unbuilt).
+    use_geodesic_distance: true
+    geodesic_min_clearance: 0.22
+    geodesic_max_dist: 40.0
+    # LoS (2D Bresenham) + vertical FoV + submodular set-cover residual NBV.
+    use_los_fov_optimizer: true
+    residual_viewpoint_r_min: 0.8
+    residual_viewpoint_r_max: 3.5
+    residual_viewpoint_samples: 24
+    lidar_sensor_z: 0.25
+    lidar_vfov_min_deg: -30.0
+    lidar_vfov_max_deg: 55.0
+    residual_max_eff_range: 5.0
+
+    # --- M3: two-layer multi-robot deconfliction ---
+    # Layer 1: /<ns>/teammates_cloud (5 Hz) -> local_costmap.voxel_layer.
+    teammate_deconfliction_enable: true
+    teammate_cloud_rate_hz: 5.0
+    teammate_footprint_radius: 0.22
+    teammate_predict_horizon_s: 1.2
+    # Layer 2: corridor mutex reservation on narrow single-lane corridor bottlenecks.
+    corridor_mutex_enable: true
+    corridor_narrow_margin: 0.20
+    corridor_robot_radius: 0.22
+    corridor_min_segment_length: 0.75
+    corridor_max_yield_duration: 6.0
