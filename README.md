@@ -1,19 +1,29 @@
 # ros2_navigation
 
-在 ROS 2 Lyrical 上跑 Nav2 仿真：TurtleBot3 / TurtleBot4 的 Gazebo 建图、已知地图导航、自主前沿探索（Frontier Exploration），以及用 TD3 策略替换 Nav2 局部控制器（全局规划仍用 Navfn）。
+在 ROS 2 Lyrical 上跑 Nav2 仿真与 **Lite-HMRE** 低算力多机器人 2.5D–3D 分层协同自主探索、在线 SE(2) 退化门控地图配准、矿井智能巡检 Web 控制台（`console/`）及 YOLO11n 火焰/烟雾/人员/姿态检测（`models/`）。
 
 脚本会自动 `source /opt/ros/lyrical/setup.bash`（以及本工作空间的 `install/setup.bash`）。在虚拟机里检测到 VMware 时，默认关掉 Gazebo 三维窗口（`HEADLESS=True`）、关闭 Nav2 组合节点（`USE_COMPOSITION=False`），并启用 Mesa 软件 OpenGL（`LIBGL_ALWAYS_SOFTWARE=1`），保证激光雷达在无独显环境下能正常进行射线检测。
 
 ## 环境要求与依赖安装 (Prerequisites)
 
+支持 **Ubuntu 26.04 原生 ROS 2 Lyrical** 与 **Docker 容器（`docker/Dockerfile.ros2`）** 两种运行方式：
+
 - **操作系统**：Ubuntu 26.04 LTS (Resolute)
 - **ROS 版本**：ROS 2 Lyrical（默认安装路径 `/opt/ros/lyrical`）
 - **仿真器**：Gazebo (`gz-sim`，随 Nav2 最小仿真包自动安装)
 
-在运行或编译本仓库前，请先安装所需的 ROS 2 功能包、CycloneDDS 中间件及系统工具：
+### 方式 A：原生 Ubuntu 26.04 安装依赖
 
 ```bash
 sudo apt update && sudo apt install -y \
+  build-essential \
+  cmake \
+  pkg-config \
+  libeigen3-dev \
+  libopencv-dev \
+  pybind11-dev \
+  psmisc \
+  python3-venv \
   ros-lyrical-navigation2 \
   ros-lyrical-nav2-bringup \
   ros-lyrical-slam-toolbox \
@@ -28,7 +38,16 @@ sudo apt update && sudo apt install -y \
   pciutils
 ```
 
-> `ros-lyrical-octomap-server` / `ros-lyrical-octomap-msgs` 用于双机 3D 点云建图；`ros-lyrical-robot-localization` 用于默认噪声里程计 + IMU EKF 定位（`USE_GT_ODOM=false`）。
+> `ros-lyrical-octomap-server` / `ros-lyrical-octomap-msgs` 用于双机 3D 点云建图；`ros-lyrical-robot-localization` 用于默认噪声里程计 + IMU EKF 定位（`USE_GT_ODOM=false`，若暂未安装可用 `USE_GT_ODOM=true` 回退）。
+
+### 方式 B：Docker 容器一键环境
+
+```bash
+docker compose -f docker/docker-compose.yml build ros2-sim
+docker compose -f docker/docker-compose.yml run --rm ros2-sim
+```
+
+`ros2-sim` 使用 `network_mode: host` 与 `ipc: host`，并预装了 ROS 2 Lyrical、EKF、C++ 编译依赖及控制台 FastAPI/Uvicorn；容器内运行 `./scripts/console.sh` 后，宿主机直接访问 `http://127.0.0.1:8080`。
 
 ## 快速开始 (Getting Started)
 
@@ -37,20 +56,25 @@ sudo apt update && sudo apt install -y \
 ```bash
 git clone https://github.com/Craphean/ROS2-Navigation.git ~/ros2_navigation
 cd ~/ros2_navigation
-chmod +x scripts/*.sh
+chmod +x scripts/*.sh console/run.sh
 ```
 
 ### 2. 编译工作空间
 
-本工作空间包含需要编译的源码包：`se2_map_merge`（C++ 在线 SE(2) 动态配准与退化门控地图合并 + C++ 高频点云合并节点）、`hier_explore_core`（分层 2.5D-3D 多机协同探索核心包）、`hier_explore_bench`（离线真值采样与论文评测基准包）、`explore_lite_msgs` 与 `explore_lite`（旧版基线探索节点）以及 `multirobot_map_merge`（旧版对照地图合并节点）。
+本工作空间包含需要编译的源码包：`se2_map_merge`（C++ 在线 SE(2) 动态配准与退化门控地图合并 + C++ 高频点云合并节点）、`hier_explore_core`（分层 2.5D-3D 多机协同探索核心包与 C++17 `_geom_kernel`）、`hier_explore_bringup`（N=1..4 参数化多机启动包）、`hier_explore_bench`（离线真值采样与评测基准包）、`explore_lite_msgs` 与 `explore_lite`（旧版基线探索节点）以及 `multirobot_map_merge`（旧版对照地图合并节点）。
 
 ```bash
 cd ~/ros2_navigation
 source /opt/ros/lyrical/setup.bash
 colcon build --symlink-install --packages-select \
-  explore_lite_msgs explore_lite multirobot_map_merge se2_map_merge hier_explore_core hier_explore_bench
+  explore_lite_msgs explore_lite multirobot_map_merge se2_map_merge hier_explore_core hier_explore_bringup hier_explore_bench
 source install/setup.bash
+
+# 可选：编译控制台 Gazebo 3D 世界预览加速桥（console/bin/preview_pose_bridge）
+./scripts/build_preview_pose_bridge.sh
 ```
+
+> 若要在原生与 Docker 之间切换运行，请在目标环境重新执行上述 `colcon build` 与 `build_preview_pose_bridge.sh`，避免 Python ABI / 动态库路径不匹配。
 
 ### 3. 一键启动仿真
 
@@ -60,8 +84,8 @@ source install/setup.bash
 # 直接运行 TurtleBot3 已知地图导航（默认加载 maps/tb3_map.yaml，MPPI 控制器）
 ./scripts/tb3_nav_gazebo.sh
 
-# 或使用 TD3 强化学习局部控制器导航
-./scripts/tb3_nav_rl_gazebo.sh
+# 如需体验 CMU 大尺度建筑/地下巷道场景（cmu_indoor / cmu_tunnel），先拉取一次官方 mesh：
+python3 scripts/fetch_cmu_worlds.py
 
 # 换一套仿真前先停掉残留进程并清理 DDS 共享内存：
 ./scripts/kill_nav2_sim.sh
@@ -123,23 +147,25 @@ cpolar http 8080              # 只映射这一个端口
 | `scripts/console.sh` | 启动矿井巡检 Web 控制台（等价 `console/run.sh`） |
 | `scripts/tb3_slam_gazebo.sh` | TurtleBot3 + Gazebo + SLAM 手动建图 |
 | `scripts/tb3_nav_gazebo.sh` | TurtleBot3 已知地图导航（MPPI 局部控制器，默认使用 `maps/tb3_map.yaml`） |
-| `scripts/tb3_nav_rl_gazebo.sh` | 同上，局部控制器换成 TD3（`rl_nav2_controller::RlController`） |
 | `scripts/tb3_explore_slam.sh` | TurtleBot3 自主前沿探索并建图 |
-| `scripts/tb3_multi_explore_slam.sh` | 双车 TurtleBot3 实时 SLAM 自主探索 + `multirobot_map_merge` 地图合并 + 3D 点云/OctoMap（默认 `HEADLESS=True`） |
+| `scripts/tb3_multi_explore_slam.sh` | 双车 TurtleBot3 实时 SLAM 自主探索 + C++ `se2_map_merge` 退化门控配准 + 3D 点云/OctoMap（默认 `HEADLESS=True`） |
+| `scripts/fetch_cmu_worlds.py` | 一次性拉取 CMU 官方 `cmu_indoor` / `cmu_tunnel` 网格模型到 `~/.gz/models/` |
 | `scripts/tb4_slam_gazebo.sh` | TurtleBot4 + Gazebo + SLAM（`warehouse` / `depot` / `hospital` / `house`） |
 | `scripts/tb4_nav_gazebo.sh` | TurtleBot4 使用 Nav2 自带地图导航 |
 | `scripts/tb4_explore_slam.sh` | TurtleBot4 自主探索并建图 |
 | `scripts/download_fuel_models.sh` | 一键检查并预热下载 Gazebo Fuel 官方模型（医院/家庭/仓储等模型本地秒开） |
 | `scripts/kill_nav2_sim.sh` | 结束 Gazebo、Nav2、RViz，并清理 DDS 共享内存 |
 
-世界可用环境变量切换（支持 TurtleBot3 与 TurtleBot4 全系脚本）：
+世界可用环境变量切换（支持控制台下拉与 `tb3_multi_explore_slam.sh`）：
 - `sandbox`（TurtleBot3 默认，含圆柱体障碍物）
 - `empty`（无限开阔平地）
-- `hospital`（**全新新增**：医院病房与走廊医疗综合区，含普通双人病房、ICU急救室、分诊护士站、医生诊断室及贯通走廊，配有病床、医疗不锈钢柜等高精度 Fuel 官方模型，100% 水平平整地面）
-- `house`（**全新新增**：室内家庭生活环境，三室两厅套房户型，包含客厅、主卧、独立书房、餐厅与玄关，配有沙发茶几、大床衣柜、办公桌椅与书架等 Fuel 模型，通道规整，极度适合小车穿梭）
-- `warehouse`（TurtleBot4 默认，大型立体物流仓储）
-- `mine`（**新增**：矿井巷道，44 m 主巷 + 两条横巷 + 南北硐室，钢支架/矿车/管线，纯几何体离线可用，专为巡检演示设计）
+- `hospital`（医院病房与走廊医疗综合区，含普通双人病房、ICU急救室、分诊护士站、医生诊断室及贯通走廊）
+- `house`（室内家庭生活环境，三室两厅套房户型，通道规整）
+- `warehouse`（大型立体物流仓储）
+- `mine`（矿井巷道，44 m 主巷 + 两条横巷 + 南北硐室，钢支架/矿车/管线，纯几何体离线可用，专为巡检演示设计）
 - `depot`（工业厂房与物流中转站世界）
+- `cmu_indoor`（**新增**：CMU AEDE 大尺度多层走廊建筑，约 3,426 m²，需先执行 `python3 scripts/fetch_cmu_worlds.py`）
+- `cmu_tunnel`（**新增**：CMU AEDE 地下退化长巷道综合体，需先执行 `python3 scripts/fetch_cmu_worlds.py`）
 
 VMware 上若要打开 Gazebo 窗口：`HEADLESS=False ./scripts/...`。首次加载如果网络较慢，可先执行 `./scripts/download_fuel_models.sh` 提前缓存。
 
@@ -152,8 +178,6 @@ VMware 上若要打开 Gazebo 窗口：`HEADLESS=False ./scripts/...`。首次�
 ```bash
 ./scripts/kill_nav2_sim.sh
 ./scripts/tb3_nav_gazebo.sh          # MPPI 局部控制器
-# 或
-./scripts/tb3_nav_rl_gazebo.sh       # TD3 局部控制器
 ```
 
 ### 从头建图再导航
@@ -172,21 +196,11 @@ ros2 run nav2_map_server map_saver_cli -f ~/tb3_map
 ```bash
 ./scripts/kill_nav2_sim.sh
 ./scripts/tb3_nav_gazebo.sh ~/tb3_map.yaml
-# 或使用 TD3 局部控制器：
-./scripts/tb3_nav_rl_gazebo.sh ~/tb3_map.yaml
 ```
 
 RViz 里用 **Nav2 Goal** 点目标。导航和定位都显示 active 后再发目标。
 
 这张地图的坐标系是建图时的里程计，原点在默认出生点 Gazebo `(-2, -0.5)`，不是世界原点。导航脚本把车出生在世界坐标 `(0, 0.5)`，对应的地图位姿是 `(2, 1)`，并自动发给 AMCL。激光和墙壁重合时不要再点 **2D Pose Estimate**；只有明显对不齐时才手动改。里程计来自差速插件，按轮子转角积分。
-
-## RL 局部控制器
-
-`rl_nav2_controller` 是 Nav2 的 `FollowPath` 插件，只替换局部控制。全局路径仍由 Navfn 给出。当前这版策略在仿真里的跟踪和避障还不理想，车可能贴到障碍，或走得不稳。
-
-策略是 TD3 actor（25 → 800 → 600 → 2，输出经 Tanh）。状态为 20 个激光距离桶、到路径前视点的距离和方向，以及上一步的线速度、角速度。线速度由第一个动作映射到 `[0, vx_max]`。模型权重在 `src/rl_nav2_controller/models/actor.onnx`。本机没有 ONNX Runtime，插件实际加载的是由该文件导出的 `td3_actor.bin`。参数在 `config/nav2_params_rl.yaml`。
-
-碰撞监控仍在生命周期里，但接近减速被关掉，避免它把速度一直乘成 0。车是否会贴到障碍，取决于策略本身。
 
 ## TurtleBot4
 
@@ -354,24 +368,21 @@ HEADLESS=True USE_RVIZ=False WORLD=house ./scripts/tb3_multi_explore_slam.sh
 
 ## 目录
 
-- `scripts/`：启动和清理脚本
+- `console/`：矿井智能巡检 Web 控制台（FastAPI + WebSocket + 前端单页，单端口 8080）
+- `models/`：YOLO11n 火焰/烟雾/人员检测与姿态摔倒 ONNX 模型及推理脚本 `models/infer.py`
+- `docker/`：ROS 2 Lyrical（含控制台依赖）与 M-TARE 对照容器编排
+- `scripts/`：启动、模型拉取和清理脚本
 - `maps/`：内置的 TurtleBot3 默认仿真地图（`tb3_map.yaml` / `tb3_map.pgm`）
-- `config/nav2_params_rl.yaml`：TD3 导航参数
 - `config/nav2_params_vmware.yaml`：TurtleBot4 / MPPI 在虚拟机上的参数
-- `config/nav2_multirobot_slam_params.yaml`：双车多命名空间 Nav2 + `slam_toolbox` 参数
-- `config/gz_waffle_3d_lidar.sdf.xacro`：双车 3D 点云建图使用的 32 线 / 5 Hz TB3 模型
-- `config/tb3_points_bridge.yaml`：robot1 的 3D 点云 GZ → ROS 桥接；robot2 的桥接条目在 `tb3_bridge_no_clock.yaml`
+- `config/nav2_multirobot_slam_params.yaml`：双车多命名空间 Nav2 + `slam_toolbox` 参数（含共享地图与 3D `points_layer` / `teammates_cloud`）
+- `config/ekf_odom.yaml` & `config/se2_map_merge_params.yaml`：轮式里程计+IMU EKF 与 SE(2) 退化门控配准参数
+- `config/gz_waffle_3d_lidar.sdf.xacro`：双车 3D 点云建图使用的 16 线 / 360 点 / 5 Hz TB3 模型
 - `config/octomap_params.yaml`：OctoMap 3D 占据地图参数
-- `scripts/merge_pointclouds.py`：双车点云变换到 `world` 并按体素合并
-- `scripts/exploration_3d.py`：3D 体素增益、残差补盲、TSP、Local/Global 所有权与收敛算法（纯 Python）
-- `scripts/test_exploration_3d.py`：上述算法的 stdlib `unittest`
-- `scripts/save_cloud_pcd.py`：把点云存成 PCD（单帧快照 / 有界内存的增量累积；支持 ascii 与 binary，累积模式定期 checkpoint）
-- `scripts/export_merged_cloud.py`：把 `/points_merged` 累积成高精度 PCD 档案（0.02 m 体素、地图停止增长自动收尾、输出 JSON 报告）
-- `scripts/monitor_dashboard.py`：双车协同自主探索实时监控仪表盘（由仿真脚本自动拉起）
-- `docs/3d_mapping_plan.md`：3D 点云建图的完整设计与实施计划
-- `config/cyclonedds.xml`：CycloneDDS 配置。TB3 RL 导航和 TB4 导航默认用它，避免 Fast DDS 共享内存锁
-- `src/rl_nav2_controller/`：TD3 局部控制器
-- `src/m-explore-ros2/`：前沿探索 (`explore_lite` / `explore_lite_msgs`) 与多车地图合并 (`multirobot_map_merge`)
+- `src/se2_map_merge/`：C++ 在线 SE(2) 动态配准与退化门控地图合并 + C++ 高频点云合并节点
+- `src/hier_explore_core/`：Lite-HMRE 分层 2.5D–3D 多机协同探索核心包（含 C++17 `_geom_kernel` 与 CURE/SMMR 对照模式）
+- `src/hier_explore_bringup/`：N=1..4 参数化多机仿真启动与世界注册表
+- `src/hier_explore_bench/`：离线真值网格采样与多机探索指标评测套件
+- `src/m-explore-ros2/`：前沿探索 (`explore_lite` / `explore_lite_msgs`) 与旧版多车地图合并 (`multirobot_map_merge`)
 
 
 ## TODO

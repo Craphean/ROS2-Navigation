@@ -28,6 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3-venv \
       libeigen3-dev \
       libopencv-dev \
+      pkg-config \
       pybind11-dev \
       ros-lyrical-navigation2 \
       ros-lyrical-nav2-bringup \
@@ -46,6 +47,8 @@ WORKDIR /ws
 
 COPY requirements-dev.txt /tmp/requirements-dev.txt
 RUN pip3 install --no-cache-dir --break-system-packages -r /tmp/requirements-dev.txt \
+    && pip3 install --no-cache-dir --break-system-packages fastapi 'uvicorn[standard]' \
+    && (pip3 install --no-cache-dir --break-system-packages onnxruntime || true) \
     && rm -f /tmp/requirements-dev.txt
 
 COPY docker/entrypoint.sh /ros_entrypoint.sh

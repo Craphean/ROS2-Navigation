@@ -78,6 +78,8 @@ WORLDS: tuple[dict[str, str], ...] = (
     {"id": "empty", "label": "空地 empty"},
     {"id": "warehouse", "label": "仓储 warehouse"},
     {"id": "depot", "label": "补给站 depot"},
+    {"id": "cmu_indoor", "label": "CMU 建筑 cmu_indoor"},
+    {"id": "cmu_tunnel", "label": "CMU 巷道 cmu_tunnel"},
 )
 
 

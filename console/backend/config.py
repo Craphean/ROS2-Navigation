@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[2]
 CONSOLE_DIR = Path(__file__).resolve().parents[1]
 
 
@@ -58,6 +58,8 @@ class Settings:
             "warehouse": 600.0,
             "hospital": 800.0,
             "depot": 400.0,
+            "cmu_indoor": 3400.0,
+            "cmu_tunnel": 2600.0,
         }.get((world or "").lower(), 300.0)
     default_mode: str = os.environ.get("CONSOLE_EXPLORATION_MODE", "off")
 

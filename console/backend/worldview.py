@@ -172,8 +172,8 @@ class WorldPreview:
             pos = view.get("pos")
             if isinstance(pos, (list, tuple)) and len(pos) == 3:
                 self.pos = [
-                    max(-200.0, min(200.0, float(pos[0]))),
-                    max(-200.0, min(200.0, float(pos[1]))),
+                    max(-500.0, min(500.0, float(pos[0]))),
+                    max(-500.0, min(500.0, float(pos[1]))),
                     max(0.1, min(60.0, float(pos[2]))),
                 ]
             if view.get("yaw") is not None:

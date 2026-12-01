@@ -354,6 +354,72 @@ case "${WORLD:-sandbox}" in
       echo "[tb3_multi_explore_slam] Note: Random inspection stations are calibrated for warehouse. Using default poses for depot."
     fi
     ;;
+  cmu_indoor|indoor|aede_indoor)
+    WORLD="cmu_indoor"
+    WORLD_FILE="${ROOT_DIR}/worlds/cmu_indoor.sdf.xacro"
+    DEFAULT_R1_X="0.00"; DEFAULT_R1_Y="-0.55"; DEFAULT_R1_YAW="0.00"
+    DEFAULT_R2_X="0.00"; DEFAULT_R2_Y="0.55";  DEFAULT_R2_YAW="0.00"
+    if [[ ! -f "${HOME}/.gz/models/cmu_indoor/meshes/indoor.dae" ]]; then
+      echo "[tb3_multi_explore_slam] Missing CMU Indoor mesh (~/.gz/models/cmu_indoor/meshes/indoor.dae)." >&2
+      echo "[tb3_multi_explore_slam] Fetch once with: python3 ${ROOT_DIR}/scripts/fetch_cmu_worlds.py" >&2
+      exit 1
+    fi
+    if [[ "${RANDOM_SPAWN,,}" =~ ^(true|1|yes)$ ]]; then
+      CMU_INDOOR_POSES=(
+        "0.00 0.00 0.00 ST_WEST_PORTAL"
+        "10.30 -0.30 0.00 ST_MAIN_WEST"
+        "23.10 -0.10 0.00 ST_MAIN_MID"
+        "13.60 9.80 1.57 ST_NORTH_WING_A"
+        "9.30 -14.50 -1.57 ST_SOUTH_HALL"
+        "23.90 24.80 1.57 ST_NORTH_WING_B"
+        "8.80 42.50 0.00 ST_NW_ATRIUM"
+        "47.80 -6.70 0.00 ST_EAST_CORRIDOR"
+        "43.10 -21.20 1.57 ST_SE_ROOM"
+        "54.30 12.80 0.00 ST_EAST_HUB"
+      )
+      pick_two_stations 10
+      read -r r1_x r1_y r1_yaw r1_desc <<< "${CMU_INDOOR_POSES[idx1]}"
+      read -r r2_x r2_y r2_yaw r2_desc <<< "${CMU_INDOOR_POSES[idx2]}"
+      DEFAULT_R1_X="${r1_x}"; DEFAULT_R1_Y="${r1_y}"; DEFAULT_R1_YAW="${r1_yaw}"
+      DEFAULT_R2_X="${r2_x}"; DEFAULT_R2_Y="${r2_y}"; DEFAULT_R2_YAW="${r2_yaw}"
+      echo "[tb3_multi_explore_slam] [Random Spawn] CMU Indoor: R1=(${DEFAULT_R1_X},${DEFAULT_R1_Y}) [${r1_desc}], R2=(${DEFAULT_R2_X},${DEFAULT_R2_Y}) [${r2_desc}]"
+    else
+      echo "[tb3_multi_explore_slam] [Fixed Spawn] CMU Indoor portal: Robot1 (0.00, -0.55), Robot2 (0.00, 0.55)."
+    fi
+    ;;
+  cmu_tunnel|tunnel|aede_tunnel)
+    WORLD="cmu_tunnel"
+    WORLD_FILE="${ROOT_DIR}/worlds/cmu_tunnel.sdf.xacro"
+    DEFAULT_R1_X="-2.00"; DEFAULT_R1_Y="-0.60"; DEFAULT_R1_YAW="0.00"
+    DEFAULT_R2_X="-2.00"; DEFAULT_R2_Y="0.60";  DEFAULT_R2_YAW="0.00"
+    if [[ ! -f "${HOME}/.gz/models/cmu_tunnel/meshes/tunnel.dae" ]]; then
+      echo "[tb3_multi_explore_slam] Missing CMU Tunnel mesh (~/.gz/models/cmu_tunnel/meshes/tunnel.dae)." >&2
+      echo "[tb3_multi_explore_slam] Fetch once with: python3 ${ROOT_DIR}/scripts/fetch_cmu_worlds.py" >&2
+      exit 1
+    fi
+    if [[ "${RANDOM_SPAWN,,}" =~ ^(true|1|yes)$ ]]; then
+      CMU_TUNNEL_POSES=(
+        "-2.00 0.00 0.00 ST_TUNNEL_PORTAL"
+        "-5.05 1.20 0.00 ST_WEST_CHAMBER_S"
+        "-5.75 16.70 0.00 ST_WEST_CHAMBER_M"
+        "-6.45 23.90 -1.57 ST_WEST_CHAMBER_N"
+        "7.35 14.20 0.00 ST_NORTH_DRIFT_W"
+        "55.75 14.00 0.00 ST_NORTH_DRIFT_E"
+        "68.05 13.60 0.00 ST_JUNCTION_EAST"
+        "67.05 27.10 -1.57 ST_BRANCH_NE"
+        "75.45 -1.30 3.14 ST_SOUTH_DRIFT_E"
+        "76.85 8.40 1.57 ST_CROSS_CUT_E"
+      )
+      pick_two_stations 10
+      read -r r1_x r1_y r1_yaw r1_desc <<< "${CMU_TUNNEL_POSES[idx1]}"
+      read -r r2_x r2_y r2_yaw r2_desc <<< "${CMU_TUNNEL_POSES[idx2]}"
+      DEFAULT_R1_X="${r1_x}"; DEFAULT_R1_Y="${r1_y}"; DEFAULT_R1_YAW="${r1_yaw}"
+      DEFAULT_R2_X="${r2_x}"; DEFAULT_R2_Y="${r2_y}"; DEFAULT_R2_YAW="${r2_yaw}"
+      echo "[tb3_multi_explore_slam] [Random Spawn] CMU Tunnel: R1=(${DEFAULT_R1_X},${DEFAULT_R1_Y}) [${r1_desc}], R2=(${DEFAULT_R2_X},${DEFAULT_R2_Y}) [${r2_desc}]"
+    else
+      echo "[tb3_multi_explore_slam] [Fixed Spawn] CMU Tunnel portal: Robot1 (-2.00, -0.60), Robot2 (-2.00, 0.60)."
+    fi
+    ;;
   *)
     WORLD_FILE="${WORLD}"
     DEFAULT_R1_X="-2.0"; DEFAULT_R1_Y="-0.5"; DEFAULT_R1_YAW="0.0"
@@ -363,7 +429,7 @@ esac
 
 if [[ ! -f "${WORLD_FILE}" ]]; then
   echo "[tb3_multi_explore_slam] World not found: ${WORLD_FILE}" >&2
-  echo "Supported presets: sandbox | empty | warehouse | depot | hospital | house | mine (or full path to .sdf/.sdf.xacro)" >&2
+  echo "Supported presets: sandbox | empty | warehouse | depot | hospital | house | mine | cmu_indoor | cmu_tunnel (or full path to .sdf/.sdf.xacro)" >&2
   exit 1
 fi
 
@@ -434,12 +500,12 @@ echo "[tb3_multi_explore_slam] robot1 spawn=(${ROBOT1_X}, ${ROBOT1_Y}, ${ROBOT1_
 # initial poses to (a) convert map clicks into each robot's local map frame and
 # (b) send a "recall to portal" goal.  Written before Nav2 starts so a console
 # that is already running can pick it up.
-mkdir -p "${ROOT_DIR}/extras/console/run"
+mkdir -p "${ROOT_DIR}/console/run"
 printf '{"world":"%s","world_name":"%s","robot1":[%s,%s,%s],"robot2":[%s,%s,%s],"mode":"%s","use_gt_odom":%s}\n' \
   "${WORLD_FILE}" "${WORLD:-custom}" \
   "${ROBOT1_X}" "${ROBOT1_Y}" "${ROBOT1_YAW}" \
   "${ROBOT2_X}" "${ROBOT2_Y}" "${ROBOT2_YAW}" \
-  "${EXPLORATION_MODE}" "${USE_GT_ODOM}" > "${ROOT_DIR}/extras/console/run/sim_meta.json"
+  "${EXPLORATION_MODE}" "${USE_GT_ODOM}" > "${ROOT_DIR}/console/run/sim_meta.json"
 if command -v free >/dev/null 2>&1; then
   LC_ALL=C free -h | awk '/^Mem:/ {printf "[tb3_multi_explore_slam] memory: %s total, %s available\n", $2, $7}'
 fi
