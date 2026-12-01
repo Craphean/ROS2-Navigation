@@ -201,6 +201,38 @@ ABLATION_PROFILES: Dict[str, AblationProfile] = {
         },
         se2_merge_params={"publish_per_robot_shared_map": False},
     ),
+    "cure": AblationProfile(
+        name="cure",
+        description="External baseline: CURE (Bi et al., IEEE T-ASE 2024) — Voronoi unknown-region centroids + LEW/GEW + adaptive-radius gain/cost.",
+        default_planner_backend="coordinator",
+        coordinator_params={
+            "planner_mode": "cure",
+            "use_3d_gain": False,
+            "local_scheduling_enable": False,
+            "residual_enable": False,
+            "convergence_enable": False,
+            "use_geodesic_distance": False,
+            "use_los_fov_optimizer": False,
+            "teammate_deconfliction_enable": False,
+            "corridor_mutex_enable": False,
+        },
+    ),
+    "mmpf": AblationProfile(
+        name="mmpf",
+        description="External baseline: SMMR-Explore MMPF (Yu et al., IEEE RA-L 2021) — multi-target wavefront potential field + teammate repulsion.",
+        default_planner_backend="coordinator",
+        coordinator_params={
+            "planner_mode": "mmpf",
+            "use_3d_gain": False,
+            "local_scheduling_enable": False,
+            "residual_enable": False,
+            "convergence_enable": False,
+            "use_geodesic_distance": False,
+            "use_los_fov_optimizer": False,
+            "teammate_deconfliction_enable": False,
+            "corridor_mutex_enable": False,
+        },
+    ),
 }
 
 

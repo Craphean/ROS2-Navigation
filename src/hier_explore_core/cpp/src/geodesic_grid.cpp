@@ -589,4 +589,242 @@ ShortestPathResult compute_geodesic_path(
   return res;
 }
 
+std::vector<int> compute_mmpf_targets(
+  const uint8_t * traversable,
+  int height,
+  int width,
+  double resolution,
+  double origin_x,
+  double origin_y,
+  const std::vector<Point2D> & robot_xy,
+  const std::vector<Point2D> & target_xy,
+  const std::vector<double> & target_gains,
+  double k_attract,
+  double interfere_radius_m,
+  int max_iters,
+  double snap_radius_m)
+{
+  const size_t n_robots = robot_xy.size();
+  const size_t n_targets = target_xy.size();
+  std::vector<int> selected(n_robots, -1);
+  if (n_robots == 0 || n_targets == 0 || height <= 0 || width <= 0 || resolution <= 0.0) {
+    return selected;
+  }
+
+  const size_t n_cells = static_cast<size_t>(height) * static_cast<size_t>(width);
+  const int snap_cells = std::max(1, static_cast<int>(std::ceil(snap_radius_m / resolution)));
+
+  auto snap_free = [&](const Point2D & pt) -> int {
+    int r0 = static_cast<int>(std::floor((pt.y - origin_y) / resolution));
+    int c0 = static_cast<int>(std::floor((pt.x - origin_x) / resolution));
+    r0 = std::max(0, std::min(height - 1, r0));
+    c0 = std::max(0, std::min(width - 1, c0));
+    if (traversable[r0 * width + c0]) {
+      return r0 * width + c0;
+    }
+    int best = -1;
+    int best_d2 = std::numeric_limits<int>::max();
+    for (int dr = -snap_cells; dr <= snap_cells; ++dr) {
+      const int nr = r0 + dr;
+      if (nr < 0 || nr >= height) continue;
+      for (int dc = -snap_cells; dc <= snap_cells; ++dc) {
+        const int nc = c0 + dc;
+        if (nc < 0 || nc >= width) continue;
+        const int d2 = dr * dr + dc * dc;
+        if (d2 > snap_cells * snap_cells || d2 >= best_d2) continue;
+        if (traversable[nr * width + nc]) {
+          best_d2 = d2;
+          best = nr * width + nc;
+        }
+      }
+    }
+    return best;
+  };
+
+  std::vector<int> target_cells(n_targets, -1);
+  for (size_t j = 0; j < n_targets; ++j) {
+    target_cells[j] = snap_free(target_xy[j]);
+  }
+
+  // Exact 4-connected BFS wavefront distance maps from each target (mmpf_node.cpp:82-130)
+  // Scale step units to 0.05m reference grid so official MMPF constants are resolution-invariant.
+  const double unit_scale = resolution / 0.05;
+  const int interfere_cells_ref = static_cast<int>(std::round(interfere_radius_m / 0.05));
+  std::vector<std::vector<int32_t>> dismaps(n_targets);
+  std::vector<int32_t> bfs_q;
+  bfs_q.reserve(std::min<size_t>(n_cells, 65536));
+
+  static constexpr int kD4R[4] = {0, -1, 0, 1};
+  static constexpr int kD4C[4] = {1, 0, -1, 0};
+
+  for (size_t j = 0; j < n_targets; ++j) {
+    auto & dm = dismaps[j];
+    dm.assign(n_cells, -1);
+    const int tc = target_cells[j];
+    if (tc < 0) continue;
+    dm[tc] = 0;
+    bfs_q.clear();
+    bfs_q.push_back(tc);
+    size_t head = 0;
+    while (head < bfs_q.size()) {
+      const int idx = bfs_q[head++];
+      const int r = idx / width;
+      const int c = idx - r * width;
+      const int32_t nd = dm[idx] + 1;
+      for (int d = 0; d < 4; ++d) {
+        const int nr = r + kD4R[d];
+        const int nc = c + kD4C[d];
+        if (nr < 0 || nr >= height || nc < 0 || nc >= width) continue;
+        const int nidx = nr * width + nc;
+        if (dm[nidx] < 0 && traversable[nidx]) {
+          dm[nidx] = nd;
+          bfs_q.push_back(nidx);
+        }
+      }
+    }
+  }
+
+  std::vector<int> robot_cells(n_robots, -1);
+  for (size_t i = 0; i < n_robots; ++i) {
+    robot_cells[i] = snap_free(robot_xy[i]);
+  }
+
+  // Steepest-descent MMPF potential field walk per robot (mmpf_node.cpp:534-660)
+  std::vector<uint32_t> visit_stamp(n_cells, 0u);
+  uint32_t walk_gen = 0u;
+
+  for (size_t ri = 0; ri < n_robots; ++ri) {
+    const int start_cell = robot_cells[ri];
+    if (start_cell < 0) continue;
+
+    // Verify at least one target is reachable from start_cell
+    int best_reachable_j = -1;
+    double best_fallback_pot = std::numeric_limits<double>::infinity();
+    for (size_t j = 0; j < n_targets; ++j) {
+      if (target_cells[j] < 0) continue;
+      const int32_t d = dismaps[j][start_cell];
+      if (d < 0) continue;
+      const double gain = (j < target_gains.size() && target_gains[j] > 0.0) ? target_gains[j] : 1.0;
+      const double d_ref = std::max(1.0, static_cast<double>(d) * unit_scale);
+      double pot = -k_attract * gain / d_ref;
+      // Add teammate repulsion at target location for tie-breaking fallback
+      const int tr = target_cells[j] / width;
+      const int tc = target_cells[j] - tr * width;
+      for (size_t k = 0; k < n_robots; ++k) {
+        if (k == ri || robot_cells[k] < 0) continue;
+        const int kr = robot_cells[k] / width;
+        const int kc = robot_cells[k] - kr * width;
+        const double l1_ref = (std::abs(tr - kr) + std::abs(tc - kc)) * unit_scale;
+        if (l1_ref < static_cast<double>(interfere_cells_ref)) {
+          pot += (static_cast<double>(interfere_cells_ref) - l1_ref);
+        }
+      }
+      if (pot < best_fallback_pot) {
+        best_fallback_pot = pot;
+        best_reachable_j = static_cast<int>(j);
+      }
+    }
+    if (best_reachable_j < 0) continue;
+
+    ++walk_gen;
+    int cur = start_cell;
+    visit_stamp[cur] = walk_gen;
+    double current_potential = 1e9;
+    int river_gain = 1;
+    int hit_target = -1;
+
+    for (int iter = 0; iter < max_iters; ++iter) {
+      // Check if we reached within 1 cell of any target
+      int near_j = -1;
+      int32_t min_d = std::numeric_limits<int32_t>::max();
+      for (size_t j = 0; j < n_targets; ++j) {
+        if (target_cells[j] < 0) continue;
+        const int32_t dj = dismaps[j][cur];
+        if (dj >= 0 && dj < min_d) {
+          min_d = dj;
+          near_j = static_cast<int>(j);
+        }
+      }
+      if (near_j >= 0 && min_d <= 1) {
+        hit_target = near_j;
+        break;
+      }
+
+      const int cr = cur / width;
+      const int cc = cur - cr * width;
+      int best_nbr = -1;
+      double min_pot = 1e9;
+
+      for (int d = 0; d < 4; ++d) {
+        const int nr = cr + kD4R[d];
+        const int nc = cc + kD4C[d];
+        if (nr < 0 || nr >= height || nc < 0 || nc >= width) continue;
+        const int nidx = nr * width + nc;
+        if (!traversable[nidx]) continue;
+
+        double pot = 0.0;
+        for (size_t j = 0; j < n_targets; ++j) {
+          if (target_cells[j] < 0) continue;
+          const int32_t dj = dismaps[j][nidx];
+          if (dj < 0) continue;
+          const double gain = (j < target_gains.size() && target_gains[j] > 0.0) ? target_gains[j] : 1.0;
+          const double d_ref = std::max(0.5, static_cast<double>(dj) * unit_scale);
+          pot -= (k_attract * gain) / d_ref;
+        }
+        if (visit_stamp[nidx] == walk_gen) {
+          pot += static_cast<double>(river_gain) * 5.0;
+        }
+        for (size_t k = 0; k < n_robots; ++k) {
+          if (k == ri || robot_cells[k] < 0) continue;
+          const int kr = robot_cells[k] / width;
+          const int kc = robot_cells[k] - kr * width;
+          const double l1_ref = (std::abs(nr - kr) + std::abs(nc - kc)) * unit_scale;
+          if (l1_ref < static_cast<double>(interfere_cells_ref)) {
+            pot += (static_cast<double>(interfere_cells_ref) - l1_ref);
+          }
+        }
+        if (pot < min_pot) {
+          min_pot = pot;
+          best_nbr = nidx;
+        }
+      }
+
+      if (best_nbr < 0) break;
+      if (min_pot < current_potential) {
+        cur = best_nbr;
+        visit_stamp[cur] = walk_gen;
+        current_potential = min_pot;
+      } else {
+        ++river_gain;
+        if (river_gain > 30) {
+          // Escape deadlock by taking best neighbor
+          cur = best_nbr;
+          visit_stamp[cur] = walk_gen;
+          current_potential = min_pot;
+          river_gain = 1;
+        }
+      }
+    }
+
+    if (hit_target >= 0) {
+      selected[ri] = hit_target;
+    } else {
+      // Closest reachable target from terminal walk position (matches mmpf_node goal = path.back())
+      int term_j = best_reachable_j;
+      int32_t min_d = std::numeric_limits<int32_t>::max();
+      for (size_t j = 0; j < n_targets; ++j) {
+        if (target_cells[j] < 0) continue;
+        const int32_t dj = dismaps[j][cur];
+        if (dj >= 0 && dj < min_d) {
+          min_d = dj;
+          term_j = static_cast<int>(j);
+        }
+      }
+      selected[ri] = term_j;
+    }
+  }
+
+  return selected;
+}
+
 }  // namespace geom_kernel

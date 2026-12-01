@@ -68,4 +68,24 @@ ShortestPathResult compute_geodesic_path(
   double min_clearance_cells = 0.0,
   double snap_radius_m = 0.65);
 
+/// Faithful C++17 implementation of SMMR-Explore's Multi-Robot Multi-Target
+/// Potential Field (MMPF, Yu et al., IEEE RA-L 2021): builds 4-connected
+/// wavefront distance maps from each frontier cluster centroid and performs
+/// steepest-descent gradient walking with teammate repulsion and river-flow
+/// local-minimum escape.  Returns selected target index per robot (-1 if none).
+std::vector<int> compute_mmpf_targets(
+  const uint8_t * traversable,
+  int height,
+  int width,
+  double resolution,
+  double origin_x,
+  double origin_y,
+  const std::vector<Point2D> & robot_xy,
+  const std::vector<Point2D> & target_xy,
+  const std::vector<double> & target_gains,
+  double k_attract = 1.0,
+  double interfere_radius_m = 2.5,
+  int max_iters = 1500,
+  double snap_radius_m = 0.9);
+
 }  // namespace geom_kernel

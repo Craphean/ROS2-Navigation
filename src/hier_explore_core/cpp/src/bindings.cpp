@@ -176,6 +176,47 @@ py::tuple py_geodesic_path(
   return py::make_tuple(res.distance_m, path_arr);
 }
 
+std::vector<int> py_mmpf_targets(
+  const py::array_t<uint8_t, py::array::c_style | py::array::forcecast> & traversable,
+  double resolution,
+  double origin_x,
+  double origin_y,
+  const py::array_t<double, py::array::c_style | py::array::forcecast> & robot_xy,
+  const py::array_t<double, py::array::c_style | py::array::forcecast> & target_xy,
+  const py::array_t<double, py::array::c_style | py::array::forcecast> & target_gains,
+  double k_attract,
+  double interfere_radius_m,
+  int max_iters,
+  double snap_radius_m)
+{
+  auto t_buf = traversable.request();
+  if (t_buf.ndim != 2) {
+    throw std::invalid_argument("traversable must be a 2D uint8 array");
+  }
+  const int h = static_cast<int>(t_buf.shape[0]);
+  const int w = static_cast<int>(t_buf.shape[1]);
+
+  auto robots = array_to_points2d(robot_xy);
+  auto targets = array_to_points2d(target_xy);
+  auto g_buf = target_gains.request();
+  std::vector<double> gains(static_cast<size_t>(g_buf.size), 1.0);
+  if (g_buf.size > 0) {
+    const auto * gptr = static_cast<const double *>(g_buf.ptr);
+    gains.assign(gptr, gptr + g_buf.size);
+  }
+
+  std::vector<int> sel;
+  {
+    py::gil_scoped_release release;
+    sel = geom_kernel::compute_mmpf_targets(
+      static_cast<const uint8_t *>(t_buf.ptr),
+      h, w, resolution, origin_x, origin_y,
+      robots, targets, gains,
+      k_attract, interfere_radius_m, max_iters, snap_radius_m);
+  }
+  return sel;
+}
+
 bool py_has_line_of_sight(
   const py::array_t<int8_t, py::array::c_style | py::array::forcecast> & occ_data,
   int r0,
@@ -458,4 +499,18 @@ PYBIND11_MODULE(_geom_kernel, m)
     py::arg("yield_min_separation_m") = 1.0,
     py::arg("max_yield_points") = 4,
     py::arg("min_segment_length_m") = 0.0);
+
+  m.def(
+    "mmpf_targets", &py_mmpf_targets,
+    py::arg("traversable"),
+    py::arg("resolution"),
+    py::arg("origin_x"),
+    py::arg("origin_y"),
+    py::arg("robot_xy"),
+    py::arg("target_xy"),
+    py::arg("target_gains"),
+    py::arg("k_attract") = 1.0,
+    py::arg("interfere_radius_m") = 2.5,
+    py::arg("max_iters") = 1500,
+    py::arg("snap_radius_m") = 0.9);
 }

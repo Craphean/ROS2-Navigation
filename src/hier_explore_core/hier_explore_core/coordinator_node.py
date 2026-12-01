@@ -48,6 +48,7 @@ from .deconfliction import (
     build_teammate_cloud_points,
     pack_xyz32_cloud,
 )
+from .external_baselines import CUREBaselinePlanner, MMPFBaselinePlanner
 from .frontier import FrontierParams, extract_frontiers, score_frontiers
 from .geom_kernel import GeodesicCache, has_cpp_kernel
 from .geometry import se2_apply, se2_inverse, wrap_angle
@@ -107,6 +108,8 @@ class MultiRobotCoordinator(Node):
         )
         self.convergence = ConvergenceTracker(self.convergence_params)
         self.corridor_mgr = CorridorMutexManager(self.corridor_params)
+        self.cure_planner = CUREBaselinePlanner() if self.planner_mode == "cure" else None
+        self.mmpf_planner = MMPFBaselinePlanner() if self.planner_mode == "mmpf" else None
 
         # Runtime state
         self._local_seen: Dict[Tuple[float, float], float] = {}
@@ -303,6 +306,8 @@ class MultiRobotCoordinator(Node):
         p("convergence_require_3d", True)
         p("fallback_convergence_timeout", 120.0)
         p("convergence_stop_dispatch", True)
+        # External baseline planner mode: "default" (Lite-HMRE / ablations) | "cure" | "mmpf"
+        p("planner_mode", "default")
 
         g = lambda name: self.get_parameter(name).value
         self.namespaces = [
@@ -325,6 +330,7 @@ class MultiRobotCoordinator(Node):
                 self.declare_parameter(param_name, default_inits.get(ns, [0.0, 0.0, 0.0]))
 
         self.rate_hz = float(g("rate_hz"))
+        self.planner_mode = str(g("planner_mode")).strip().lower() or "default"
         self.gain_scale = float(g("gain_scale"))
         self.potential_scale = float(g("potential_scale"))
         self.orientation_scale = float(g("orientation_scale"))
@@ -888,7 +894,42 @@ class MultiRobotCoordinator(Node):
 
         ownership = []
         dispatched = set()
-        if dispatch_allowed and available:
+        if dispatch_allowed and self.planner_mode == "cure" and self.cure_planner is not None:
+            if idle_robots:
+                all_agents = [self._agent_state(r, occ) for r in self.robots.values()]
+                idle_ns = {r.namespace for r in idle_robots}
+                assignments, cure_viz = self.cure_planner.select_goals(
+                    occ,
+                    all_agents,
+                    idle_ns,
+                    available,
+                    self.bookkeeper.is_frontier_blacklisted,
+                    self._all_active_waypoints(),
+                    self.exclusion_radius,
+                )
+                for r in idle_robots:
+                    cand = assignments.get(r.namespace)
+                    if cand is not None and self.dispatch_goal(r, cand):
+                        dispatched.add(r.namespace)
+                if cure_viz:
+                    available = cure_viz
+        elif dispatch_allowed and self.planner_mode == "mmpf" and self.mmpf_planner is not None:
+            if available and idle_robots:
+                all_agents = [self._agent_state(r, occ) for r in self.robots.values()]
+                idle_ns = {r.namespace for r in idle_robots}
+                assignments = self.mmpf_planner.select_goals(
+                    occ,
+                    all_agents,
+                    idle_ns,
+                    available,
+                    self._all_active_waypoints(),
+                    self.exclusion_radius,
+                )
+                for r in idle_robots:
+                    cand = assignments.get(r.namespace)
+                    if cand is not None and self.dispatch_goal(r, cand):
+                        dispatched.add(r.namespace)
+        elif dispatch_allowed and available:
             if geo is not None and idle_robots:
                 robot_xy = [(r.world_x, r.world_y) for r in self.robots.values()]
                 cand_xy = [(float(c.world_x), float(c.world_y)) for c in available]

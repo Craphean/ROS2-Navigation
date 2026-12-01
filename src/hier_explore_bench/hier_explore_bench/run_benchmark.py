@@ -127,6 +127,24 @@ ABLATION_PROFILES: Dict[str, Dict[str, str]] = {
             "-p teammate_deconfliction_enable:=true -p corridor_mutex_enable:=true"
         ),
     },
+    "cure": {
+        "EXPLORATION_MODE": "auction",
+        "COORDINATOR_ARGS": (
+            "-p planner_mode:=cure -p use_3d_gain:=false -p local_scheduling_enable:=false "
+            "-p residual_enable:=false -p convergence_enable:=false "
+            "-p use_geodesic_distance:=false -p use_los_fov_optimizer:=false "
+            "-p teammate_deconfliction_enable:=false -p corridor_mutex_enable:=false"
+        ),
+    },
+    "mmpf": {
+        "EXPLORATION_MODE": "auction",
+        "COORDINATOR_ARGS": (
+            "-p planner_mode:=mmpf -p use_3d_gain:=false -p local_scheduling_enable:=false "
+            "-p residual_enable:=false -p convergence_enable:=false "
+            "-p use_geodesic_distance:=false -p use_los_fov_optimizer:=false "
+            "-p teammate_deconfliction_enable:=false -p corridor_mutex_enable:=false"
+        ),
+    },
 }
 
 DEFAULT_SUMMARY_METRICS = [

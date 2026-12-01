@@ -9,6 +9,8 @@ multi_robot_coordinator:
     # --- Legacy frontier / auction parameters ---
     # Frequency of the coordination cycle (Hz)
     rate_hz: 1.0
+    # Planner mode: "default" (Lite-HMRE / ablations), "cure" (T-ASE 2024), or "mmpf" (SMMR-Explore RA-L 2021)
+    planner_mode: "default"
     # Minimum number of frontier cells to form a valid cluster
     min_frontier_size: 5
     # Utility weights: Utility = gain_scale * size - potential_scale * dist - orientation_scale * angle
