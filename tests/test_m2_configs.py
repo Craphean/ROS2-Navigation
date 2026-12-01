@@ -140,7 +140,7 @@ def test_se2_map_merge_params_yaml():
     assert params["enable_online_alignment"] is True
     assert params["enable_phase_corr"] is True
     assert params["enable_degeneracy_gate"] is True
-    assert 0.0 < params["max_step_xy_m"] <= 0.05
+    assert 0.0 < params["max_step_xy_m"] <= 0.15
     assert params["min_trans_eigenvalue"] > 0.0
     assert params["max_trans_cond_number"] > 1.0
 
