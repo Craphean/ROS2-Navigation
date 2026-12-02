@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>cav_control</name>
+  <version>2.1.0</version>
+  <description>
+    The cav_control package for ROS
+  </description>
+  <maintainer email="shaobxu@gmail.com">shaobing</maintainer>
+  <license>TBD</license>
+  <author email="shaobxu@gmail.com">shaobing</author>
+  
+ 
+  <buildtool_depend>catkin</buildtool_depend>
+  <depend>cav_msgs</depend>
+  <depend>roscpp</depend>
+  <depend>rospy</depend>
+  <depend>std_msgs</depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>roslaunch</exec_depend>
+
+  <test_depend>rostest</test_depend>
+  <test_depend>topic_tools</test_depend>
+  <test_depend>python3-rospkg</test_depend>
+
+  <!-- The export tag contains other, unspecified, tags -->
+  <export>
+    <!-- Other tools can request additional information be placed here -->
+
+  </export>
+</package>

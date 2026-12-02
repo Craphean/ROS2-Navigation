@@ -1,0 +1,48 @@
+{
+  "frame_id": "world",
+  "origin": [
+    -12.0,
+    -9.0
+  ],
+  "bounds": [
+    -12.0,
+    -9.0,
+    12.0,
+    12.0
+  ],
+  "shape": [
+    420,
+    480
+  ],
+  "resolution": 0.05,
+  "clearance": 1.313,
+  "row_order": "row 0 at ymin, increasing row points to +y; column 0 at xmin",
+  "robot_starts": {
+    "robot1": [
+      -2.1,
+      -5.5,
+      1.5707963267948966
+    ],
+    "robot2": [
+      2.1,
+      -5.5,
+      1.5707963267948966
+    ]
+  },
+  "start_cells_rc": {
+    "robot1": [
+      70,
+      198
+    ],
+    "robot2": [
+      70,
+      282
+    ]
+  },
+  "occupied_rule": "Any positive area overlap with a box footprint, all heights; outer wall and partial edge cells occupied.",
+  "eligible_rule": "4-neighbour free cells connected to either start. Full cell must clear boxes and perimeter by the chosen radius. Static circular approximation; steering constraints excluded.",
+  "eligible_count": 112088,
+  "eligible_area_m2": 280.22,
+  "scene_sha256": "abf852b097d80c8a64ef63cc60460c2b18dea10ad77a4b770ac1e683a96b2e89",
+  "reference_npz_sha256": "ff3a3d44fa2014abc7a1dab60545723e72179770717a87da33bb77128ef84760"
+}

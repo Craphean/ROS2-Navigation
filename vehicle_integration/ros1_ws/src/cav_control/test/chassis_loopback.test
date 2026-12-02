@@ -1,0 +1,10 @@
+<launch>
+  <env name="CAV_LINK_DIR" value="/tmp/$(anon cav_loopback_link)"/>
+  <include file="$(find cav_control)/launch/nav2_vehicle.launch">
+    <arg name="state_topic" value="/cav_loopback/state"/>
+    <arg name="control_topic" value="/cav_loopback/control"/>
+    <arg name="driver_node" value="/loopback_driver"/>
+  </include>
+  <node pkg="topic_tools" type="relay" name="loopback_driver" args="/cav_loopback/control /cav_loopback/received"/>
+  <test test-name="chassis_loopback" pkg="cav_control" type="chassis_loopback.py" time-limit="40"/>
+</launch>

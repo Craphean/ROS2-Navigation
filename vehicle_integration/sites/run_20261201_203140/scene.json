@@ -1,0 +1,49 @@
+{
+  "model": "bag_observation_2d",
+  "frame_id": "world",
+  "origin": [
+    -20.099999999999998,
+    -20.25
+  ],
+  "resolution": 0.15,
+  "shape": [
+    270,
+    918
+  ],
+  "cells": "cells.npy",
+  "cells_sha256": "4d5655ead8149c231f2e41ac1ddda6a294513d4f43be10e3cdadab1c61b6485e",
+  "robot1": [
+    3.862049,
+    0.061585,
+    0.012543
+  ],
+  "robot2": [
+    3.862049,
+    0.061585,
+    0.012543
+  ],
+  "lidar_z": 0.825,
+  "bag": "vehicle_lidar_2026-12-01-20-31-40.bag",
+  "bag_sha256": "f7b3a7802c82efca36a69455780065620b51799d2dde80a3bb7660f0a8547f1d",
+  "cloud_frames": 774,
+  "state_frames": 775,
+  "state_seconds_from_first": 6.3049,
+  "start_state_ordinal": 64,
+  "initial_body_frame": "x forward along first reported heading, y left, metres",
+  "slice_height_m": [
+    0.15,
+    1.5
+  ],
+  "reconstruction_lidar_xyz_m": [
+    0,
+    0,
+    1.2510742770460588
+  ],
+  "reconstruction_rpy_rad": [
+    0.01114310985757275,
+    0.012644036464310627,
+    0.0004082000430306954
+  ],
+  "unknown_xy_mount": true,
+  "physical_boundary_reviewed": false
+}

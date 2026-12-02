@@ -1,0 +1,7 @@
+/vehicle.env
+/ros1_ws/build/
+/ros1_ws/devel/
+/ros1_ws/install/
+/ros1_ws/src/CMakeLists.txt
+__pycache__/
+*.pyc

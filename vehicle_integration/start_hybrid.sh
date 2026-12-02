@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -e
+kit="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+cd "$kit"
+case "${1:-preview}" in
+  -h|--help) echo 'bash start_hybrid.sh [--check-inputs | --auto | --publish-path] [vehicle.env]'; exit 0 ;;
+  preview|--check-inputs|--auto|--publish-path) ;;
+  *) echo '参数错误，请使用 --help' >&2; exit 2 ;;
+esac
+settings="${2:-$kit/vehicle.env}"
+if [[ ! -f "$settings" && -z "${2:-}" ]]; then settings="$kit/examples/yhs.env"; fi
+if [[ -f "$settings" ]]; then
+  set -a
+  source "$settings"
+  set +a
+elif [[ "${1:-}" != --check-inputs || -n "${2:-}" ]]; then
+  echo '首次配置：cp vehicle.env.example vehicle.env，然后填写车体、雷达安装参数和 SCENE。见 一键双车.md' >&2
+  exit 2
+fi
+exec /usr/bin/python3 hybrid/start_team.py "${1:-preview}"
