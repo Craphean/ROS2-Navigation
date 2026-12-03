@@ -3,10 +3,15 @@ set -e
 kit="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 cd "$kit"
 case "${1:-preview}" in
-  -h|--help) echo 'bash start_hybrid.sh [--check-inputs | --auto | --publish-path] [vehicle.env]'; exit 0 ;;
-  preview|--check-inputs|--auto|--publish-path) ;;
+  -h|--help) echo 'bash start_hybrid.sh [--quick | --quick-calibrate | --check-inputs | --auto | --publish-path] [vehicle.env]'; exit 0 ;;
+  preview|--quick|--quick-calibrate|--check-inputs|--auto|--publish-path) ;;
   *) echo '参数错误，请使用 --help' >&2; exit 2 ;;
 esac
+if [[ "${1:-}" == --quick || "${1:-}" == --quick-calibrate ]]; then
+  set -a
+  source "$kit/examples/yhs.env"
+  set +a
+fi
 settings="${2:-$kit/vehicle.env}"
 if [[ ! -f "$settings" && -z "${2:-}" ]]; then settings="$kit/examples/yhs.env"; fi
 if [[ -f "$settings" ]]; then

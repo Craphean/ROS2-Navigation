@@ -63,6 +63,19 @@ def run(mode):
         return subprocess.run(WORKER + ['inputs'], env=one).returncode
 
     geometry = selected(' '.join(MEASURES))
+    quick = mode in ('--quick', '--quick-calibrate')
+    if quick:
+        from quick_calibration import quick_profile
+        with tempfile.TemporaryDirectory(prefix='cav-quick-') as probe_dir:
+            report = Path(probe_dir) / 'sensors.json'
+            subprocess.run(WORKER + ['inputs'], env=dict(one, CAV_QUICK_PROBE=str(report)), check=True)
+            profile = quick_profile(json.loads(report.read_text()), one, float(geometry['SPEED']),
+                                    renew=mode == '--quick-calibrate', configured=geometry)
+        if mode == '--quick-calibrate':
+            print('标定检查完成。用 --quick 启动一实一虚。', flush=True)
+            return 0
+        geometry.update(profile)
+        mode = '--publish-path'
     length = os.getenv('BODY_LENGTH')
     if length and bool(geometry.get('FRONT')) != bool(geometry.get('REAR')):
         known, other = ('FRONT', 'REAR') if 'FRONT' in geometry else ('REAR', 'FRONT')
@@ -131,6 +144,7 @@ def run(mode):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError('一键双车程序已在运行')
+        # A first-run measurement may take time. Recheck the live inputs under the lock.
         subprocess.run(WORKER + ['inputs'], env=one, check=True)
         with tempfile.TemporaryDirectory(prefix='cav-team.', dir='/tmp') as runtime:
             output = '/PlanedPath' if mode == '--publish-path' else '/robot1/cav/PlanedPath'

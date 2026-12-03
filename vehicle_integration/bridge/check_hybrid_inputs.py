@@ -1,4 +1,5 @@
 """Exercise the actual ROS 1 message handshake before either navigation stack starts."""
+import json
 import math
 import os
 from pathlib import Path
@@ -56,9 +57,11 @@ def check():
                 if not (msg.wheelbase > 0 and all(math.isfinite(v) for v in (
                         msg.wheelbase, msg.x, msg.y, msg.heading, msg.speed_x, msg.speed_y, msg.yaw_rate))):
                     raise ValueError(name + ' 位姿、速度或轴距无效')
+                state = msg
                 detail = '轴距 {:.3f} m'.format(msg.wheelbase)
             else:
                 xyz_fields(msg)
+                lidar_frame = msg.header.frame_id.lstrip('/')
                 detail = '{} 点，frame={}'.format(msg.width * msg.height, msg.header.frame_id)
                 expected = os.environ.get('LIDAR_FRAME')
                 if expected and msg.header.frame_id.lstrip('/') != expected.lstrip('/'):
@@ -68,6 +71,11 @@ def check():
             elif stamp <= first:
                 raise ValueError(name + ' 采样时间没有前进')
         print('{}  {}  {}'.format(name, cls._type, detail), flush=True)
+
+    if os.environ.get('CAV_QUICK_PROBE'):
+        from quick_probe import snapshot
+        report = snapshot(state, lidar_frame)
+        Path(os.environ['CAV_QUICK_PROBE']).write_text(json.dumps(report, allow_nan=False))
 
 
 if __name__ == '__main__':
