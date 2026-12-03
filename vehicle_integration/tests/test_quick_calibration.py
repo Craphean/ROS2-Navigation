@@ -23,7 +23,7 @@ class QuickCalibration(unittest.TestCase):
         one = dict(STATE_TOPIC='/VehicleState', CLOUD_TOPIC='/rslidar_points')
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)):
             with patch.object(calibration, 'ask', side_effect=['.3', 'center', 'yes', 'center', '.4']):
-                result = calibration.quick_profile(p, one, .2)
+                result = calibration.quick_profile(p, one, .2, renew=True)
             self.assertAlmostEqual(float(result['LIDAR_X']), 1.1)
             self.assertAlmostEqual(float(result['REF_X']), .5)
             self.assertAlmostEqual(float(result['FRONT']), 1.3)
@@ -35,6 +35,17 @@ class QuickCalibration(unittest.TestCase):
             with patch.object(calibration, 'ask', side_effect=ValueError):
                 with self.assertRaises(ValueError):
                     calibration.quick_profile(p, one, .3)
+
+    def test_first_quick_start_reports_all_missing_without_prompting(self):
+        p = vehicle()
+        for connected in (False, True):
+            if connected:
+                p['base_lidar'] = calibration.RECORDED_BASE_LIDAR
+            with self.subTest(connected=connected), patch.object(calibration, 'ask', side_effect=AssertionError):
+                with self.assertRaises(ValueError) as err:
+                    calibration.resolve(p, {}, .2)
+                for field in ('车尾', '定位点', '雷达', '停车净空'):
+                    self.assertIn(field, str(err.exception))
 
     def test_complete_live_geometry_and_braking(self):
         p = dict(vehicle(), axle_lidar=[.4, 0, 1.26, 0, 0, 0], axle_center=[.5, 0, 0, 0, 0, 0],
@@ -50,7 +61,7 @@ class QuickCalibration(unittest.TestCase):
         values = dict(rear=.3, ref='center')
         with patch.object(calibration, 'ask', side_effect=['no', '.47 0 1.26 0 0 0', '0']):
             with self.assertRaisesRegex(ValueError, '停车净空'):
-                calibration.resolve(vehicle(), values, .2)
+                calibration.resolve(vehicle(), values, .2, interactive=True)
         self.assertEqual(values['manual_mount'][0], .47)
 
     def test_launch_without_env_file(self):

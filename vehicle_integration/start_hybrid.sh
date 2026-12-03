@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -e
+if [[ "${1:-}" == --quick ]]; then exec </dev/null; fi
 kit="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 cd "$kit"
 case "${1:-preview}" in
