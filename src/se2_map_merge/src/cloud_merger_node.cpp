@@ -295,7 +295,7 @@ private:
   std::unordered_map<std::string, sensor_msgs::PointCloud2::ConstPtr> latest_;
   std::unordered_map<std::string, AcceptedPose> accepted_poses_;
   ros::Publisher pub_;
-  ros::TimerBase::ConstPtr timer_;
+  ros::WallTimer timer_;
 };
 
 }  // namespace se2_map_merge

@@ -265,7 +265,7 @@ private:
       return;
     }
     ros::Time stamp = ros::Time::now();
-    if (stamp.nanoseconds() > 0 && tf_future_offset_ > 0.0) {
+    if (!stamp.isZero() && tf_future_offset_ > 0.0) {
       stamp = stamp + ros::Duration(tf_future_offset_);
     }
     std::vector<geometry_msgs::TransformStamped> tfs;
@@ -499,9 +499,9 @@ private:
   std::shared_ptr<tf2_ros::TransformBroadcaster> dynamic_tf_broadcaster_;
   ros::Publisher merged_map_pub_;
   ros::Publisher diag_pub_;
-  ros::TimerBase::ConstPtr merge_timer_;
-  ros::TimerBase::ConstPtr align_timer_;
-  ros::TimerBase::ConstPtr tf_timer_;
+  ros::WallTimer merge_timer_;
+  ros::WallTimer align_timer_;
+  ros::WallTimer tf_timer_;
 };
 
 }  // namespace se2_map_merge
