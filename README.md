@@ -7,13 +7,7 @@
 在已安装 ROS Noetic 并配置软件源的 Ubuntu 主机上执行。
 
 ```bash
-sudo apt update
-sudo apt install -y build-essential cmake python3-dev python3-venv pybind11-dev \
-  python3-numpy python3-scipy python3-opencv python3-yaml python3-psutil python3-pil \
-  ros-noetic-ros-base ros-noetic-xacro ros-noetic-gazebo-ros-pkgs \
-  ros-noetic-navigation ros-noetic-slam-gmapping ros-noetic-robot-localization \
-  ros-noetic-octomap-server ros-noetic-explore-lite ros-noetic-multirobot-map-merge \
-  ros-noetic-teb-local-planner ros-noetic-rviz xvfb
+bash vehicle_integration/vehicle_field.sh deps
 
 source /opt/ros/noetic/setup.bash
 catkin_make -DPYTHON_EXECUTABLE=/usr/bin/python3 -DPython3_EXECUTABLE=/usr/bin/python3

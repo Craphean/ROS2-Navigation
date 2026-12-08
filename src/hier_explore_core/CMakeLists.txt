@@ -26,13 +26,16 @@ if(NOT pybind11_FOUND)
     COMMAND "${Python3_EXECUTABLE}" -m pybind11 --cmakedir
     OUTPUT_VARIABLE _pybind11_cmake_dir
     OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
     RESULT_VARIABLE _pybind11_rc
   )
   if(_pybind11_rc EQUAL 0 AND EXISTS "${_pybind11_cmake_dir}")
     list(APPEND CMAKE_PREFIX_PATH "${_pybind11_cmake_dir}")
     find_package(pybind11 REQUIRED CONFIG)
   else()
-    message(FATAL_ERROR "pybind11 not found via CMake or Python; install pybind11-dev or pip install pybind11")
+    message(FATAL_ERROR
+      "pybind11 CMake files not found. On Ubuntu 20.04 run: sudo apt install pybind11-dev python3-dev. "
+      "For a custom installation set pybind11_DIR to the directory containing pybind11Config.cmake.")
   endif()
 endif()
 

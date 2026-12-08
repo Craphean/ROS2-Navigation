@@ -8,7 +8,9 @@ case "${1:-help}" in
         cat <<'EOF'
 用法：bash vehicle_field.sh <操作> [参数]
 
-  prepare [--profile yhs|custom] 编译、配置实车参数并检查虚拟双车启动
+  prepare [--install-deps] [--profile yhs|custom]
+                                 编译、配置实车参数并检查虚拟双车启动
+  deps                           用 apt 安装 Ubuntu 20.04 / Noetic 项目依赖
   build                          用系统 Python 3.8 编译两个 Noetic 工作区
   setup [--profile yhs|custom]    交互录入和校验实车参数，写入 vehicle.env
   check [--config PATH]           校验实车配置、启动图和实际传感器，只读
@@ -18,9 +20,38 @@ EOF
         ;;
     prepare)
         shift
+        if [[ "${1:-}" == --install-deps ]]; then
+            shift
+            bash "$kit/vehicle_field.sh" deps
+        fi
         bash "$kit/vehicle_field.sh" build
         bash "$kit/vehicle_field.sh" setup "$@"
         exec bash "$kit/vehicle_field.sh" smoke
+        ;;
+    deps)
+        if [[ $# != 1 ]]; then
+            echo 'deps 不接受额外参数' >&2
+            exit 2
+        fi
+        if [[ ! -r /etc/os-release ]]; then
+            echo '依赖安装入口仅支持 Ubuntu 20.04' >&2
+            exit 2
+        fi
+        source /etc/os-release
+        if [[ "${ID:-}" != ubuntu || "${VERSION_ID:-}" != 20.04 ]]; then
+            echo '依赖安装入口仅支持 Ubuntu 20.04' >&2
+            exit 2
+        fi
+        apt=(apt-get)
+        if (( EUID != 0 )); then apt=(sudo apt-get); fi
+        "${apt[@]}" update
+        exec "${apt[@]}" install -y \
+            build-essential cmake python3-dev python3-venv pybind11-dev \
+            python3-numpy python3-scipy python3-opencv python3-yaml python3-psutil python3-pil \
+            ros-noetic-ros-base ros-noetic-xacro ros-noetic-gazebo-ros-pkgs \
+            ros-noetic-navigation ros-noetic-slam-gmapping ros-noetic-robot-localization \
+            ros-noetic-octomap-server ros-noetic-explore-lite ros-noetic-multirobot-map-merge \
+            ros-noetic-teb-local-planner ros-noetic-rviz xvfb
         ;;
     build)
         if [[ $# != 1 ]]; then

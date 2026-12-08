@@ -4,10 +4,11 @@
 
 ## 首次配置和检查
 
-以下命令在 `vehicle_integration` 目录执行，依赖安装见仓库 README。首次部署可以用 `bash vehicle_field.sh prepare`，按顺序完成编译、交互配置和虚拟双车启动检查。
+以下命令在 `vehicle_integration` 目录执行，依赖安装见仓库 README。首次部署可以用 `bash vehicle_field.sh prepare`，按顺序完成编译、交互配置和虚拟双车启动检查。依赖尚未安装时运行 `bash vehicle_field.sh prepare --install-deps`。
 
 | 操作 | 命令 | 行为 |
 |---|---|---|
+| 安装依赖 | `bash vehicle_field.sh deps` | 使用 apt 安装项目依赖，沿用车载机现有的 Ubuntu 和 Noetic 软件源 |
 | 编译 | `bash vehicle_field.sh build` | 用系统 Python 3.8 构建导航和车辆两个工作区 |
 | 实车配置 | `bash vehicle_field.sh setup` | 以随附的 YHS 配置为起点，按提示输入现场测量值，校验后生成 `vehicle.env` |
 | 虚拟双车启动检查 | `bash vehicle_field.sh smoke` | 创建独立本机 ROS master，启动两辆虚拟车，检查扫描、里程计、共享地图、TF 和导航并自动退出 |
