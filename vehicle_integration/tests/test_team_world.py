@@ -71,9 +71,8 @@ class GridFusion(unittest.TestCase):
 
 class TeamEdges(unittest.TestCase):
     def setUp(self):
-        modules = {name: MagicMock() for name in ('rclpy','rclpy.node','rclpy.qos',
+        modules = {name: MagicMock() for name in ('rospy',
                    'geometry_msgs.msg','nav_msgs.msg','sensor_msgs.msg','tf2_msgs.msg')}
-        modules['rclpy.node'].Node = object
         modules['tf2_msgs.msg'].TFMessage = SimpleNamespace
         spec = importlib.util.spec_from_file_location('team_edges', ROOT/'hybrid/team_world.py')
         team = importlib.util.module_from_spec(spec)
@@ -82,7 +81,7 @@ class TeamEdges(unittest.TestCase):
         self.node = team.TeamWorld.__new__(team.TeamWorld)
         self.node.warn = Mock()
         self.clock = SimpleNamespace(nanoseconds=2*10**9)
-        self.node.get_clock = lambda: SimpleNamespace(now=lambda: self.clock)
+        modules['rospy'].Time.now.return_value = SimpleNamespace(to_nsec=lambda: self.clock.nanoseconds)
         self.node.max_cloud_age = 0.4
         self.node.max_cells = 10000
         self.node.last_cloud = {}
@@ -97,14 +96,14 @@ class TeamEdges(unittest.TestCase):
         self.node.last_publish = -math.inf
 
     def test_late_sensor_streams_and_octomap_ray_origin(self):
-        msg = SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(sec=2,nanosec=0),
+        msg = SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(secs=2,nsecs=0),
                               frame_id='lidar'), data=b'xyz')
         self.node.on_cloud('robot1', msg)
         self.assertEqual(msg.header.frame_id, 'robot1/lidar')
         self.assertEqual(msg.data, b'xyz')
-        self.assertEqual(msg.header.stamp.sec, 2)
+        self.assertEqual(msg.header.stamp.secs, 2)
         self.node.on_cloud('robot1', msg)
-        msg.header.frame_id, msg.header.stamp.sec = 'lidar', 0
+        msg.header.frame_id, msg.header.stamp.secs = 'lidar', 0
         self.node.on_cloud('robot2', msg)
         self.node.cloud_pub.publish.assert_called_once()
 
@@ -137,13 +136,13 @@ class TeamEdges(unittest.TestCase):
         self.node.last_publish -= 2.
         self.node.merge()
         self.assertEqual(self.node.map_pub.publish.call_count, 2)
-        self.assertEqual(result.header.stamp.sec, 2)
+        self.assertEqual(result.header.stamp.secs, 2)
         self.node.maps['robot2'] = (32*10**9, grid([[0]]))
         self.node.merge()
         self.node.pending[1].result(timeout=1)
         self.node.merge()
         updated = self.node.map_pub.publish.call_args.args[0]
-        self.assertEqual(updated.header.stamp.sec, 32)
+        self.assertEqual(updated.header.stamp.secs, 32)
         self.assertEqual(updated.data, array('b',[0]))
 
 

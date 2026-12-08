@@ -127,26 +127,17 @@ def score(reference, records, duration):
             't90_s':first90 if start_observed else None, 'coverage_changes':series}
 
 
-def read_bag(folder):
-    import rosbag2_py
-    from nav_msgs.msg import OccupancyGrid
-    from std_msgs.msg import String
-    from rclpy.serialization import deserialize_message
-    import yaml
-    metadata = yaml.safe_load((folder/'metadata.yaml').read_text())['rosbag2_bagfile_information']
-    reader = rosbag2_py.SequentialReader()
-    reader.open(rosbag2_py.StorageOptions(uri=str(folder),storage_id=metadata['storage_identifier']),
-                rosbag2_py.ConverterOptions('', ''))
-    types = {'/map': OccupancyGrid, '/team/status':String}
-    expected = {'/map':'nav_msgs/msg/OccupancyGrid', '/team/status':'std_msgs/msg/String'}
-    actual = {m.name:m.type for m in reader.get_all_topics_and_types()}
-    for topic, name in expected.items():
-        if actual.get(topic) != name:
-            raise ValueError(f'Bag needs {topic} ({name})')
-    reader.set_filter(rosbag2_py.StorageFilter(topics=list(types)))
-    while reader.has_next():
-        topic, raw, stamp = reader.read_next()
-        yield topic, stamp, deserialize_message(raw,types[topic])
+def read_bag(path):
+    import rosbag
+
+    expected = {'/map': 'nav_msgs/OccupancyGrid', '/team/status': 'std_msgs/String'}
+    with rosbag.Bag(str(path), 'r') as bag:
+        topics = bag.get_type_and_topic_info().topics
+        for topic, name in expected.items():
+            if topic not in topics or topics[topic].msg_type != name:
+                raise ValueError(f'Bag needs {topic} ({name})')
+        for topic, msg, stamp in bag.read_messages(topics=list(expected)):
+            yield topic, stamp.to_nsec(), msg
 
 
 def main():

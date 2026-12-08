@@ -27,4 +27,7 @@
     <!-- Other tools can request additional information be placed here -->
 
   </export>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>nav_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
 </package>

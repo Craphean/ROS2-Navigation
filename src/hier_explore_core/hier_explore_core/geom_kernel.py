@@ -24,13 +24,11 @@ try:
     from . import _geom_kernel as _cpp  # type: ignore[attr-defined]
 except ImportError:
     _cpp = None
-    # Support running pytest directly with PYTHONPATH=src/hier_explore_core after colcon build
+    # Support running pytest directly with PYTHONPATH=src/hier_explore_core after catkin build
     _repo_root = Path(__file__).resolve().parents[3]
-    _candidates = list(
-        (_repo_root / "install" / "hier_explore_core").glob(
-            "lib/python*/site-packages/hier_explore_core/_geom_kernel*.so"
-        )
-    ) + list((_repo_root / "build" / "hier_explore_core").glob("_geom_kernel*.so"))
+    _candidates = list((_repo_root / "devel").glob(
+        "lib/python*/dist-packages/hier_explore_core/_geom_kernel*.so"
+    )) + list((_repo_root / "build" / "hier_explore_core").glob("_geom_kernel*.so"))
     for _so in _candidates:
         try:
             _spec = importlib.util.spec_from_file_location("_geom_kernel", str(_so))

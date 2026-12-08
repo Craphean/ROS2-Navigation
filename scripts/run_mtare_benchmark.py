@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Run official CMU M-TARE (ROS 1 Noetic + ROS 2 Galactic bridge) 4-core benchmarks on cmu_indoor & cmu_tunnel.
-
-Outputs standard benchmark directories compatible with ``hier_explore_bench.eval_metrics``
-and ``scripts/generate_paper_artifacts.py`` under ``benchmark_results/m5_paper/mtare/<world>/seed_<k>/``.
-"""
+"""Run CMU M-TARE with two native Noetic masters and a scoped FKIE exchange."""
 
 from __future__ import annotations
 
@@ -13,7 +9,11 @@ import csv
 import json
 import math
 import os
-import shutil
+import signal
+import tempfile
+import xml.etree.ElementTree as ET
+
+import yaml
 import subprocess
 import sys
 import time
@@ -26,151 +26,110 @@ sys.path.insert(0, str(REPO_ROOT / "src" / "hier_explore_bench"))
 
 from hier_explore_bringup.worlds import sample_spawn_poses
 
-MTARE_RUNNER = "/NAS/62/liangqingcai/mtare_oci_cache/run_mtare_bwrap.sh"
-LYRICAL_RUNNER = "/NAS/62/liangqingcai/ros2_lyrical/run_lyrical.sh"
-
 WORLD_TO_MTARE_SCENARIO = {
     "cmu_indoor": ("indoor", "03021000"),
     "cmu_tunnel": ("tunnel", "00021000"),
 }
 
 
-def _build_inner_script(
-    scenario: str,
-    test_id: str,
-    spawns: List[Tuple[float, float, float]],
-    gt_2d_cont: str,
-    out_cont: str,
-    max_sim_sec: int,
-    max_speed: float = 0.5,
-) -> str:
-    s0 = spawns[0]
-    s1 = spawns[1]
-    return f"""set -e
-ROOT=/home/docker-user/mtare
-mkdir -p "{out_cont}"
+def robot_launch(system_launch, target, scenario, test_id, robot_id, spawn, discovery_port, speed,
+                 sync_topics):
+    launch = ET.Element("launch")
+    included = ET.SubElement(launch, "include", file=str(system_launch))
+    args = dict(world_name=scenario, robot_id=robot_id, rviz="false", gazebo_gui="false",
+                vis_tools="false", vehicleX=spawn[0], vehicleY=spawn[1], vehicleYaw=spawn[2])
+    for name, value in args.items():
+        ET.SubElement(included, "arg", name=name, value=str(value))
+    planner = ET.SubElement(launch, "include",
+                           file=f"$(find tare_planner)/launch/explore_{scenario}.launch")
+    for name, value in dict(robot_id=robot_id, robot_num=2, test_id=test_id, rviz="false").items():
+        ET.SubElement(planner, "arg", name=name, value=str(value))
+    ET.SubElement(launch, "param", name="/sensor_coverage_planner/tare_planner_node/kRobotSpeed",
+                  value=str(speed))
+    sync = ET.SubElement(launch, "node", pkg="fkie_master_sync", type="master_sync", name="master_sync")
+    ET.SubElement(sync, "rosparam").text = yaml.safe_dump({
+        "sync_topics": sync_topics, "ignore_services": ["*"],
+    })
+    discovery = ET.SubElement(launch, "node", pkg="fkie_master_discovery", type="master_discovery",
+                              name="master_discovery")
+    ET.SubElement(discovery, "rosparam").text = yaml.safe_dump({
+        "mcast_port": discovery_port, "heartbeat_hz": 1.0,
+    })
+    ET.ElementTree(launch).write(str(target), encoding="utf-8")
 
-# Generate velocity-matched system_matched.launch (exact {max_speed:.2f} m/s matching TB3 vx_max)
-python3 - << 'PYPATCH'
-from pathlib import Path
-src = Path("/home/docker-user/mtare/autonomous_exploration_development_environment/src/vehicle_simulator/launch/system.launch").read_text()
-old = '<arg name="goalY" value="$(arg vehicleY)"/>'
-new = old + '\\n    <arg name="maxSpeed" value="{max_speed:.2f}"/>\\n    <arg name="autonomySpeed" value="{max_speed:.2f}"/>'
-assert old in src, "Expected goalY arg in system.launch"
-Path("/tmp/system_matched.launch").write_text(src.replace(old, new, 1))
-PYPATCH
 
-# Background process CPU/RAM monitor (1 Hz inside this 4-core isolated container)
-python3 - << 'PYMON' >"{out_cont}/proc_mon.log" 2>&1 &
-import json, os, time, psutil
-MARKERS = (
-    "gzserver", "tare_planner_node", "localPlanner", "pathFollower",
-    "terrainAnalysis", "sensorScanGeneration", "vehicleSimulator",
-    "parameter_bridge", "roscore", "rosmaster"
-)
-self_pid = os.getpid()
-procs = {{}}
-cpu_s, ram_s = [], []
-t0 = time.monotonic()
-while time.monotonic() - t0 < {max_sim_sec * 3 + 120}:
-    if os.path.exists("/tmp/mtare_done"):
-        break
-    alive = {{}}
-    for p in psutil.process_iter(["pid"]):
-        if p.pid == self_pid:
-            continue
-        if p.pid in procs:
-            alive[p.pid] = procs[p.pid]
-            continue
+def stop_group(process):
+    if process.poll() is None:
+        os.killpg(process.pid, signal.SIGINT)
         try:
-            cmd = " ".join(p.cmdline()) or p.name()
-        except psutil.Error:
-            continue
-        if "mtare_recorder_node" in cmd or "PYMON" in cmd:
-            continue
-        if any(m in cmd for m in MARKERS):
-            try:
-                p.cpu_percent(interval=None)
-                alive[p.pid] = p
-            except psutil.Error:
-                pass
-    procs = alive
-    tc, tr = 0.0, 0.0
-    for p in list(procs.values()):
+            process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+
+def run_native(slot, scenario, test_id, spawns, run_dir, gt, max_sim_sec, max_speed, base_cpu):
+    simulator = Path(subprocess.check_output(["rospack", "find", "vehicle_simulator"], text=True).strip())
+    planner = Path(subprocess.check_output(["rospack", "find", "tare_planner"], text=True).strip())
+    upstream = (simulator / "launch/system.launch").read_text()
+    # The upstream launch loads local-planner settings through the include
+    # containing goalY. Keep the speed arguments adjacent to that setting.
+    anchor = '<arg name="goalY" value="$(arg vehicleY)"/>'
+    if anchor not in upstream:
+        raise ValueError("The installed AEDE system.launch lacks the expected vehicle waypoint include")
+    matched = upstream.replace(anchor, anchor + f'\n    <arg name="maxSpeed" value="{max_speed}"/>'
+                               + f'\n    <arg name="autonomySpeed" value="{max_speed}"/>', 1)
+    bridge = yaml.safe_load((planner / "config/bridge.yaml").read_text())
+    sync = [row["topic"] for row in bridge["topics"]
+            if row["topic"].split("/")[1] in {"wheeled0", "wheeled1"}]
+    if not sync:
+        raise ValueError("The installed planner config lacks team communication topics")
+    prefix = []
+    if base_cpu is not None:
+        cpus = sorted(os.sched_getaffinity(0))[base_cpu + slot * 4:base_cpu + (slot + 1) * 4]
+        if len(cpus) < 4:
+            raise ValueError("Four allowed CPUs per concurrent M-TARE run are required")
+        prefix = ["taskset", "-c", ",".join(map(str, cpus))]
+    children = []
+    recorders = []
+    from contextlib import ExitStack
+    with tempfile.TemporaryDirectory(prefix="mtare-noetic-") as directory, ExitStack() as logs:
+        runtime = Path(directory)
+        launch_base = runtime / "system_matched.launch"
+        launch_base.write_text(matched)
         try:
-            tc += float(p.cpu_percent(interval=None))
-            tr += float(p.memory_info().rss) / (1024.0 * 1024.0)
-        except psutil.Error:
-            pass
-    if tc > 0.1 or tr > 10.0:
-        cpu_s.append(tc)
-        ram_s.append(tr)
-    time.sleep(1.0)
-with open("{out_cont}/proc_resources.json", "w") as f:
-    json.dump({{"cpu_samples": cpu_s, "ram_samples": ram_s}}, f)
-PYMON
-MON_PID=$!
-
-launch_robot() {{
-  local RID=$1
-  local ROS_PORT=$((11311 + RID))
-  local GZ_PORT=$((11345 + RID))
-  local X=$2
-  local Y=$3
-  local YAW=$4
-  (
-    export ROS_MASTER_URI=http://127.0.0.1:${{ROS_PORT}}
-    export ROS_IP=127.0.0.1
-    export GAZEBO_MASTER_URI=http://127.0.0.1:${{GZ_PORT}}
-    export ROS_LOG_DIR=/tmp/roslog_r${{RID}}
-    mkdir -p "$ROS_LOG_DIR"
-    source /opt/ros/noetic/setup.bash
-    roscore -p ${{ROS_PORT}} >/tmp/roscore_${{RID}}.log 2>&1 &
-    sleep 2
-    source "$ROOT/tare_system/devel/setup.bash"
-    roslaunch --wait tare_planner param.launch >/tmp/param_${{RID}}.log 2>&1 &
-    sleep 1
-    (
-      source /opt/ros/galactic/setup.bash
-      source "$ROOT/tare_system/devel/setup.bash"
-      source "$ROOT/colcon_ws/install/local_setup.bash"
-      source "$ROOT/ros1_bridge/install/local_setup.bash"
-      ros2 run ros1_bridge parameter_bridge >/tmp/bridge_${{RID}}.log 2>&1
-    ) &
-    (
-      source /opt/ros/noetic/setup.bash
-      source "$ROOT/autonomous_exploration_development_environment/devel/setup.bash"
-      roslaunch --wait /tmp/system_matched.launch world_name:={scenario} robot_id:=${{RID}} rviz:=false gazebo_gui:=false vis_tools:=false vehicleX:=${{X}} vehicleY:=${{Y}} vehicleYaw:=${{YAW}} >/tmp/sim_${{RID}}.log 2>&1
-    ) &
-    sleep 6
-    (
-      source /opt/ros/noetic/setup.bash
-      source "$ROOT/tare_system/devel/setup.bash"
-      rosparam set /sensor_coverage_planner/tare_planner_node/kRobotSpeed {max_speed:.2f} || true
-      roslaunch --wait tare_planner explore_{scenario}.launch robot_id:=${{RID}} robot_num:=2 test_id:={test_id} rviz:=false >/tmp/tare_${{RID}}.log 2>&1
-    ) &
-    wait
-  ) &
-}}
-
-launch_robot 0 {s0[0]:.3f} {s0[1]:.3f} {s0[2]:.3f}
-launch_robot 1 {s1[0]:.3f} {s1[1]:.3f} {s1[2]:.3f}
-sleep 8
-
-source /opt/ros/noetic/setup.bash
-ROS_MASTER_URI=http://127.0.0.1:11311 ROS_IP=127.0.0.1 python3 /ws/scripts/mtare_recorder_node.py \
-  --robot-id 0 --out-dir "{out_cont}" --gt-2d "{gt_2d_cont}" --max-sim-sec {max_sim_sec} >"{out_cont}/rec0.log" 2>&1 &
-REC0=$!
-ROS_MASTER_URI=http://127.0.0.1:11312 ROS_IP=127.0.0.1 python3 /ws/scripts/mtare_recorder_node.py \
-  --robot-id 1 --out-dir "{out_cont}" --gt-2d "{gt_2d_cont}" --max-sim-sec {max_sim_sec} >"{out_cont}/rec1.log" 2>&1 &
-REC1=$!
-
-wait $REC0 || true
-wait $REC1 || true
-touch /tmp/mtare_done
-wait $MON_PID || true
-kill $(jobs -p) 2>/dev/null || true
-"""
+            for robot_id, spawn in enumerate(spawns):
+                ros_port = 12611 + slot * 2 + robot_id
+                gz_port = 13645 + slot * 2 + robot_id
+                env = dict(os.environ, ROS_MASTER_URI=f"http://127.0.0.1:{ros_port}",
+                           ROS_IP="127.0.0.1", GAZEBO_MASTER_URI=f"http://127.0.0.1:{gz_port}",
+                           ROS_LOG_DIR=str(runtime / f"ros_{robot_id}"))
+                env.pop("ROS_HOSTNAME", None)
+                target = runtime / f"robot_{robot_id}.launch"
+                robot_launch(launch_base, target, scenario, test_id, robot_id, spawn,
+                             14511 + slot, max_speed, sync)
+                simulation_log = logs.enter_context((run_dir / f"robot_{robot_id}_sim.log").open("w"))
+                children.append(subprocess.Popen(prefix + ["roslaunch", str(target)], env=env,
+                                                 stdout=simulation_log, stderr=subprocess.STDOUT,
+                                                 start_new_session=True))
+                recorder_log = logs.enter_context((run_dir / f"robot_{robot_id}_rec.log").open("w"))
+                recorder = [sys.executable, str(REPO_ROOT / "scripts/mtare_recorder_node.py"),
+                            "--robot-id", str(robot_id), "--out-dir", str(run_dir), "--gt-2d",
+                            str(gt), "--max-sim-sec", str(max_sim_sec)]
+                recorders.append(subprocess.Popen(recorder, env=env, stdout=recorder_log,
+                                                  stderr=subprocess.STDOUT, start_new_session=True))
+            deadline = time.monotonic() + max_sim_sec * 4 + 240
+            while any(proc.poll() is None for proc in recorders):
+                if any(proc.poll() is not None for proc in children):
+                    raise RuntimeError("M-TARE ROS launch exited. See the per-robot simulation logs.")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("M-TARE recorder exceeded the trial wall-clock timeout")
+                time.sleep(.2)
+            if any(proc.returncode != 0 for proc in recorders):
+                raise RuntimeError("M-TARE recorder failed. See the per-robot recorder logs.")
+        finally:
+            for process in [*recorders, *children]:
+                stop_group(process)
 
 
 def _merge_mtare_run(run_dir: Path, max_sim_sec: int) -> bool:
@@ -311,56 +270,17 @@ def run_one(
 
     run_dir.mkdir(parents=True, exist_ok=True)
     spawns = [(p.x, p.y, p.yaw) for p in sample_spawn_poses(world, num_robots=2, spawn_seed=seed)]
-    cpus = f"{base_cpu + slot * 4}-{base_cpu + slot * 4 + 3}"
-    tag = f"mtare_{slot:02d}"
-    rel_out = run_dir.relative_to(REPO_ROOT)
-    out_cont = f"/ws/{rel_out}"
-    gt_2d_cont = f"/ws/maps/gt/{world}/gt_2d.npz"
-
-    for p in (Path(f"/dev/shm/liangqingcai_mtare_tmp_{tag}"), Path(f"/dev/shm/liangqingcai_mtare_shm_{tag}")):
-        shutil.rmtree(p, ignore_errors=True)
-
-    script = _build_inner_script(scenario, test_id, spawns, gt_2d_cont, out_cont, max_sim_sec, max_speed=max_speed)
-    env = os.environ.copy()
-    env.update({"EDGE_CPUS": cpus, "MTARE_RUN_TAG": tag})
-
     t0 = time.monotonic()
-    with (run_dir / "mtare_runner.log").open("w", encoding="utf-8") as lf:
-        subprocess.run(
-            [MTARE_RUNNER, "bash", "-c", script],
-            cwd=str(REPO_ROOT),
-            env=env,
-            stdout=lf,
-            stderr=subprocess.STDOUT,
-            timeout=max_sim_sec * 4 + 240,
-            check=False,
-        )
-
-    for p in (Path(f"/dev/shm/liangqingcai_mtare_tmp_{tag}"), Path(f"/dev/shm/liangqingcai_mtare_shm_{tag}")):
-        shutil.rmtree(p, ignore_errors=True)
-
-    # Merge & evaluate using the exact same hier_explore_bench.eval_metrics inside Lyrical container
-    eval_tag = f"mtare_eval_{slot:02d}"
-    eval_env = os.environ.copy()
-    eval_env.update({"EDGE_4CORE": "1", "EDGE_CPUS": cpus, "LYRICAL_RUN_TAG": eval_tag})
-    eval_cmd = (
-        "source /opt/ros/lyrical/setup.bash && source install/setup.bash && "
-        f"python3 /ws/scripts/run_mtare_benchmark.py --merge-only '{out_cont}' --max-sim-sec {max_sim_sec} && "
-        f"python3 -m hier_explore_bench.eval_metrics --run-dir '{out_cont}' "
-        f"--gt-dir '/ws/maps/gt/{world}' --max-time {max_sim_sec}"
-    )
-    with (run_dir / "eval.log").open("w", encoding="utf-8") as ef:
-        subprocess.run(
-            [LYRICAL_RUNNER, "bash", "-c", eval_cmd],
-            cwd=str(REPO_ROOT),
-            env=eval_env,
-            stdout=ef,
-            stderr=subprocess.STDOUT,
-            timeout=180,
-            check=False,
-        )
-    for p in (Path(f"/dev/shm/liangqingcai_lyrical_tmp_{eval_tag}"), Path(f"/dev/shm/liangqingcai_lyrical_shm_{eval_tag}")):
-        shutil.rmtree(p, ignore_errors=True)
+    gt = REPO_ROOT / "maps" / "gt" / world
+    if not (gt / "gt_2d.npz").is_file():
+        raise FileNotFoundError(gt / "gt_2d.npz")
+    run_native(slot, scenario, test_id, spawns, run_dir, gt / "gt_2d.npz",
+               max_sim_sec, max_speed, base_cpu)
+    if not _merge_mtare_run(run_dir, max_sim_sec):
+        return f"{world}/seed_{seed}", False, "Recorder outputs missing"
+    from hier_explore_bench.eval_metrics import evaluate_run_directory
+    report = evaluate_run_directory(run_dir, gt, max_time_s=max_sim_sec)
+    mp.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     if mp.is_file():
         d = json.loads(mp.read_text(encoding="utf-8"))
@@ -379,7 +299,8 @@ def main() -> None:
     ap.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2, 3, 4])
     ap.add_argument("--max-sim-sec", type=int, default=180)
     ap.add_argument("--max-speed", type=float, default=0.5, help="Max linear speed (m/s) matched to TB3 (0.5 m/s).")
-    ap.add_argument("--base-cpu", type=int, default=80)
+    ap.add_argument("--base-cpu", type=int, help="Starting index in the permitted CPU list")
+    ap.add_argument("--jobs", type=int, default=1)
     ap.add_argument("--out-dir", default=str(REPO_ROOT / "benchmark_results" / "m5_paper" / "mtare"))
     ap.add_argument("--merge-only", default="", help="Internal: merge robot_0/robot_1 artifacts in one run dir.")
     args = ap.parse_args()
@@ -396,7 +317,7 @@ def main() -> None:
     )
 
     ok_cnt = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
         futs = [
             ex.submit(run_one, idx, w, s, args.max_sim_sec, out_root, args.base_cpu, args.max_speed)
             for idx, (w, s) in enumerate(jobs)
@@ -407,6 +328,8 @@ def main() -> None:
                 ok_cnt += 1
             print(f"[mtare_bench] {'OK' if ok else 'FAIL'} {name}: {msg}", flush=True)
     print(f"[mtare_bench] FINISHED! {ok_cnt}/{len(jobs)} succeeded.", flush=True)
+    if ok_cnt != len(jobs):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

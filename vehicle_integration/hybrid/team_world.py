@@ -7,51 +7,48 @@ import math
 from pathlib import Path
 import time
 
-import rclpy
+import rospy
 from geometry_msgs.msg import TransformStamped
 from nav_msgs.msg import OccupancyGrid
-from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
 from tf2_msgs.msg import TFMessage
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from world_core import ROBOTS, compose, fuse, observation, pose, qualified_frame
 
 
 def stamp_ns(stamp):
-    return stamp.sec * 1_000_000_000 + stamp.nanosec
+    return stamp.secs * 1_000_000_000 + stamp.nsecs
 
 
 def valid_quaternion(q):
     return abs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1.) < 1.e-3
 
 
-class TeamWorld(Node):
+class TeamWorld:
     def __init__(self):
-        super().__init__('cav_team_world')
-        if self.get_parameter('use_sim_time').value:
+        if rospy.get_param('/use_sim_time', False):
             raise ValueError('Hybrid nodes must use hardware time')
-        scene = json.loads(Path(self.declare_parameter('scene', '').value).read_text())
+        scene = json.loads(Path(rospy.get_param('~scene', '')).read_text())
         self.starts = {ns: pose(scene[ns]) for ns in ROBOTS}
-        self.max_cells = self.declare_parameter('max_map_cells', 4_000_000).value
-        self.max_cloud_age = self.declare_parameter('max_cloud_age_sec', 1.).value
+        self.max_cells = rospy.get_param('~max_map_cells', 4_000_000)
+        self.max_cloud_age = rospy.get_param('~max_cloud_age_sec', 1.)
         if self.max_cells <= 0 or not math.isfinite(self.max_cloud_age) or self.max_cloud_age <= 0:
             raise ValueError('Positive finite map and timestamp limits required')
-        points_enabled = self.declare_parameter('relay_points', False).value
-        durable = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
-                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        if self.declare_parameter('cloud_only', False).value:
+        points_enabled = rospy.get_param('~relay_points', False)
+
+        if rospy.get_param('~cloud_only', False):
             self.last_cloud = {}
             self.worker = None
-            self.cloud_pub = self.create_publisher(PointCloud2, '/team/points', 5)
+            self.cloud_pub = rospy.Publisher('/team/points', PointCloud2, queue_size=5)
             for ns in ROBOTS:
-                self.create_subscription(PointCloud2, f'/{ns}/points',
-                                         lambda m, n=ns: self.on_cloud(n, m), qos_profile_sensor_data)
+                rospy.Subscriber(f'/{ns}/points', PointCloud2, lambda m, n=ns: self.on_cloud(n, m), queue_size=1, buff_size=16 * 1024 * 1024)
             return
-        self.map_pub = self.create_publisher(OccupancyGrid, '/map', durable)
-        self.dynamic = self.create_publisher(TFMessage, '/tf', 100)
-        self.static = self.create_publisher(TFMessage, '/tf_static', durable)
-        self.cloud_pub = self.create_publisher(PointCloud2, '/team/points', 5) if points_enabled else None
+        self.map_pub = rospy.Publisher('/map', OccupancyGrid, queue_size=1, latch=True)
+        self.dynamic = rospy.Publisher('/tf', TFMessage, queue_size=100)
+        self.static = rospy.Publisher('/tf_static', TFMessage, queue_size=1, latch=True)
+        self.cloud_pub = rospy.Publisher('/team/points', PointCloud2, queue_size=5) if points_enabled else None
         self.static_by_child = {}
         self.maps = {}
         self.published = None
@@ -63,29 +60,25 @@ class TeamWorld(Node):
         for ns in ROBOTS:
             x, y, h = self.starts[ns]
             root = TransformStamped()
-            root.header.stamp = self.get_clock().now().to_msg()
+            root.header.stamp = rospy.Time.now()
             root.header.frame_id, root.child_frame_id = 'world', ns + '/map'
             root.transform.translation.x, root.transform.translation.y = x, y
             root.transform.rotation.z, root.transform.rotation.w = math.sin(h/2), math.cos(h/2)
             self.static_by_child[root.child_frame_id] = root
-            self.create_subscription(OccupancyGrid, f'/{ns}/map',
-                                     lambda m, n=ns: self.on_map(n, m), durable)
-            self.create_subscription(TFMessage, f'/{ns}/tf',
-                                     lambda m, n=ns: self.relay_tf(n, m, False), 100)
-            self.create_subscription(TFMessage, f'/{ns}/tf_static',
-                                     lambda m, n=ns: self.relay_tf(n, m, True), durable)
+            rospy.Subscriber(f'/{ns}/map', OccupancyGrid, lambda m, n=ns: self.on_map(n, m), queue_size=1)
+            rospy.Subscriber(f'/{ns}/tf', TFMessage, lambda m, n=ns: self.relay_tf(n, m, False), queue_size=100)
+            rospy.Subscriber(f'/{ns}/tf_static', TFMessage, lambda m, n=ns: self.relay_tf(n, m, True), queue_size=1)
             if self.cloud_pub is not None:
-                self.create_subscription(PointCloud2, f'/{ns}/points',
-                                         lambda m, n=ns: self.on_cloud(n, m), qos_profile_sensor_data)
+                rospy.Subscriber(f'/{ns}/points', PointCloud2, lambda m, n=ns: self.on_cloud(n, m), queue_size=1, buff_size=16 * 1024 * 1024)
         self.publish_static()
-        self.create_timer(.20, self.merge)
+        rospy.Timer(rospy.Duration(.20), lambda _event: (self.merge)())
 
     def recent(self, ns, max_age):
-        age = (self.get_clock().now().nanoseconds - ns) * 1.e-9
+        age = (rospy.Time.now().to_nsec() - ns) * 1.e-9
         return ns > 0 and -.1 <= age <= max_age
 
     def warn(self, message):
-        self.get_logger().warning(message, throttle_duration_sec=3.)
+        rospy.logwarn_throttle(3., message)
 
     def publish_static(self):
         self.static.publish(TFMessage(transforms=list(self.static_by_child.values())))
@@ -136,7 +129,7 @@ class TeamWorld(Node):
         stamp = stamp_ns(msg.header.stamp)
         # slam_toolbox may retain this exact snapshot while the vehicle is parked.
         # The team supervisor monitors current poses/sensors separately.
-        if stamp <= 0 or stamp > self.get_clock().now().nanoseconds + 100_000_000:
+        if stamp <= 0 or stamp > rospy.Time.now().to_nsec() + 100_000_000:
             self.warn('Ignoring unstamped or future-dated local map from ' + ns)
             return
         if ns in self.maps and stamp < self.maps[ns][0]:
@@ -187,7 +180,7 @@ class TeamWorld(Node):
     def to_message(result, stamp):
         msg = OccupancyGrid()
         msg.header.frame_id = 'world'
-        msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(stamp, 10**9)
+        msg.header.stamp.secs, msg.header.stamp.nsecs = divmod(stamp, 10**9)
         msg.info.height, msg.info.width = result.data.shape
         msg.info.resolution = result.resolution
         msg.info.origin.position.x, msg.info.origin.position.y = result.origin[:2]
@@ -198,15 +191,13 @@ class TeamWorld(Node):
         return msg
 
 
-if __name__ == '__main__':
-    rclpy.init()
+def main():
+    rospy.init_node("cav_team_world")
     node = TeamWorld()
-    try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        if node.worker is not None:
-            node.worker.shutdown(wait=True)
-        node.destroy_node()
-        rclpy.try_shutdown()
+    rospy.spin()
+    if node.worker is not None:
+        node.worker.shutdown(wait=True)
+
+
+if __name__ == "__main__":
+    main()

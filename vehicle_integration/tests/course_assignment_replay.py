@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT/'course/scripts'))
+sys.path.insert(0, str(ROOT.parent/'scripts'))
 from exploration_3d import AgentState, OccupancyView, TourParams, assign_ownership, build_local_tour
 from test_hybrid_exchange import HYBRID, scan_to_local_grid
 from sim_core import Lidar, Scene, Simulator, Vehicle

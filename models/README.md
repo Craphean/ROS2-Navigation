@@ -80,7 +80,7 @@ mine 世界本身没有火焰/人物模型，车载相机拍不到目标，所�
 **1. 单张图，本地看画框结果（最快）**
 
 ```bash
-cd /home/ubuntu/ros2_navigation/models
+cd /home/ubuntu/ROS2-Navigation/models
 python3 infer.py --image samples/fire_smoke.jpg --draw samples/out_fire.jpg --no-pose
 python3 infer.py --image samples/firefighters.jpg --draw samples/out_person.jpg --merge-person
 ```

@@ -5,7 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Pure C++17 geometry core (builds both standalone and inside colcon/ament_cmake)
+# Pure C++17 geometry core (builds both standalone and inside catkin)
 add_library(geom_kernel_core STATIC
   cpp/src/geodesic_grid.cpp
   cpp/src/visibility_fov.cpp
@@ -19,7 +19,7 @@ target_include_directories(geom_kernel_core PUBLIC
 target_compile_options(geom_kernel_core PRIVATE -O3 -Wall -Wextra -Wpedantic)
 
 # Find Python3 and pybind11 (supports both apt pybind11-dev and pip pybind11)
-find_package(Python3 REQUIRED COMPONENTS Interpreter Development.Module)
+find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
 find_package(pybind11 QUIET CONFIG)
 if(NOT pybind11_FOUND)
   execute_process(
@@ -48,30 +48,14 @@ if(BUILD_TESTING)
   add_test(NAME test_geom_kernel COMMAND test_geom_kernel)
 endif()
 
-find_package(ament_cmake QUIET)
-if(ament_cmake_FOUND)
-  find_package(ament_cmake_python REQUIRED)
 
-  # Install Python package
-  ament_python_install_package(${PROJECT_NAME})
-
-  # Install compiled pybind11 extension alongside Python package modules
-  install(
-    TARGETS _geom_kernel
-    LIBRARY DESTINATION "${PYTHON_INSTALL_DIR}/${PROJECT_NAME}"
-  )
-
-  # Install ROS 2 executable entrypoint
-  install(
-    PROGRAMS
-      scripts/coordinator_node
-    DESTINATION lib/${PROJECT_NAME}
-  )
-
-  if(BUILD_TESTING)
-    find_package(ament_cmake_pytest REQUIRED)
-    ament_add_pytest_test(test_hier_explore_core test)
-  endif()
-
-  ament_package()
+find_package(catkin QUIET)
+if(catkin_FOUND)
+  catkin_python_setup()
+  catkin_package()
+  catkin_install_python(PROGRAMS scripts/coordinator_node
+    DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+  set_target_properties(_geom_kernel PROPERTIES LIBRARY_OUTPUT_DIRECTORY
+    "${CATKIN_DEVEL_PREFIX}/${CATKIN_PACKAGE_PYTHON_DESTINATION}")
+  install(TARGETS _geom_kernel LIBRARY DESTINATION ${CATKIN_PACKAGE_PYTHON_DESTINATION})
 endif()

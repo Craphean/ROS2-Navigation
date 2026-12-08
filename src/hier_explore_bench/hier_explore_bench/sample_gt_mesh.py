@@ -543,8 +543,8 @@ def _resolve_fuel_model_sdf(uri: str) -> Optional[Path]:
     env_cache = os.environ.get("GZ_FUEL_CACHE")
     if env_cache:
         candidates_roots.append(Path(env_cache))
-    candidates_roots.append(Path.home() / ".gz" / "fuel")
-    candidates_roots.append(Path("/root/.gz/fuel"))
+    candidates_roots.append(Path.home() / ".gazebo" / "fuel")
+    candidates_roots.append(Path("/root/.gazebo/fuel"))
 
     for root in candidates_roots:
         model_dir = root / "fuel.gazebosim.org" / owner / "models" / name
@@ -808,7 +808,7 @@ def _resolve_mesh_uri(uri: str, base_dir: Path) -> Optional[Path]:
             for item in raw.split(":"):
                 if item.strip():
                     search_dirs.append(Path(item.strip()))
-        search_dirs.extend([Path.home() / ".gz" / "models", Path("/root/.gz/models")])
+        search_dirs.extend([Path.home() / ".gazebo" / "models", Path("/root/.gazebo/models")])
         for sd in search_dirs:
             cand = sd / rest
             if cand.is_file():

@@ -11,9 +11,9 @@ import rospy
 import rostest
 from cav_msgs.msg import Control, VehicleState
 from std_srvs.srv import SetBool
+from geometry_msgs.msg import TwistStamped
 
 sys.path.insert(0, str(Path(rospkg.RosPack().get_path('cav_control')) / 'scripts'))
-from link import Link
 
 
 class ChassisLoopback(unittest.TestCase):
@@ -23,7 +23,7 @@ class ChassisLoopback(unittest.TestCase):
         self.send_state = True
         self.last = None
         stop = threading.Event()
-        link = Link('ros2')
+        command = rospy.Publisher('/robot1/cav/cmd_vel', TwistStamped, queue_size=1)
         state = rospy.Publisher('/cav_loopback/state', VehicleState, queue_size=1)
         rospy.Subscriber('/cav_loopback/received', Control, self.received, queue_size=1)
 
@@ -33,8 +33,11 @@ class ChassisLoopback(unittest.TestCase):
                 if self.send_state:
                     state.publish(VehicleState(timestamp=t, wheelbase=1., vehicle_mode=1, gear_pos=4,
                                                by_wire_enabled=True, steer_override=self.override))
-                link.latest(8)
-                link.send([t, self.velocity, 0.])
+                velocity = TwistStamped()
+                velocity.header.stamp = rospy.Time.from_sec(t)
+                velocity.header.frame_id = 'robot1/base_footprint'
+                velocity.twist.linear.x = self.velocity
+                command.publish(velocity)
                 stop.wait(.025)
 
         sender = threading.Thread(target=pump, daemon=True)
@@ -61,7 +64,7 @@ class ChassisLoopback(unittest.TestCase):
         finally:
             stop.set()
             sender.join(timeout=2)
-            link.close()
+            command.unregister()
 
     def received(self, msg):
         self.last = msg

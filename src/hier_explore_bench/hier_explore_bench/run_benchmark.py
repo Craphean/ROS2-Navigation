@@ -193,43 +193,14 @@ def run_single_trial(
     env = os.environ.copy()
     num_robots = len(robots)
 
-    if launcher == "launch":
-        sim_cmd = [
-            "ros2",
-            "launch",
-            "hier_explore_bringup",
-            "multi_sim.launch.py",
-            f"num_robots:={num_robots}",
-            f"world:={world}",
-            f"spawn_seed:={seed}",
-            f"odom_mode:={odom_mode}",
-            f"ablation_profile:={profile}",
-            f"lidar_v_samples:={lidar_v_samples}",
-            f"voxel_resolution:={voxel_resolution:.3f}",
-            f"init_pose_noise:={init_pose_noise}",
-            "headless:=true",
-            "use_rviz:=false",
-            "enable_cameras:=false",
-        ]
-        if "USE_SE2_MERGE" in env:
-            sim_cmd.append(f"use_se2_merge:={env['USE_SE2_MERGE'].lower()}")
-        if "USE_CPP_CLOUD_MERGER" in env:
-            sim_cmd.append(f"use_cpp_cloud_merger:={env['USE_CPP_CLOUD_MERGER'].lower()}")
-    else:
-        env.update(
-            {
-                "WORLD": world,
-                "HEADLESS": "True",
-                "USE_RVIZ": "False",
-                "DASHBOARD": "False",
-                "RANDOM_SPAWN": "true" if seed > 0 else "false",
-                "SPAWN_SEED": str(seed),
-                "USE_GT_ODOM": "true" if odom_mode == "gt" else "false",
-                "EXPLORATION_MODE": cfg["EXPLORATION_MODE"],
-                "COORDINATOR_ARGS": cfg["COORDINATOR_ARGS"],
-            }
-        )
-        sim_cmd = [str(REPO_ROOT / "scripts" / "tb3_multi_explore_slam.sh")]
+    entry = "noetic_sim.sh" if launcher == "launch" else "tb3_multi_explore_slam.sh"
+    sim_cmd = [
+        str(REPO_ROOT / "scripts" / entry),
+        "--robots", str(num_robots), "--world", world, "--spawn-seed", str(seed),
+        "--odom", odom_mode, "--profile", profile, "--headless", "true", "--rviz", "false",
+        "--lidar-samples", str(lidar_v_samples), "--voxel-resolution", str(voxel_resolution),
+        "--init-pose-noise", init_pose_noise, "--camera", "false", "--ground-truth",
+    ]
 
     rec_cmd = [
         sys.executable,
@@ -253,7 +224,6 @@ def run_single_trial(
             "rec_cmd": rec_cmd,
         }
 
-    subprocess.run([str(REPO_ROOT / "scripts" / "kill_nav2_sim.sh")], check=False)
     sim_log = (out_dir / "sim_stdout.log").open("w", encoding="utf-8")
     sim_proc = subprocess.Popen(
         sim_cmd,
@@ -264,7 +234,7 @@ def run_single_trial(
         start_new_session=True,
     )
     try:
-        # Give Gazebo + Nav2 startup grace before starting recorder spin
+        # Give Gazebo and move_base startup grace before starting recorder spin
         time.sleep(5.0)
         subprocess.run(
             rec_cmd,
@@ -283,7 +253,6 @@ def run_single_trial(
             except Exception:
                 pass
         sim_log.close()
-        subprocess.run([str(REPO_ROOT / "scripts" / "kill_nav2_sim.sh")], check=False)
 
     report = evaluate_run_directory(out_dir, gt_dir, max_time_s=max_sim_sec)
     report.update({"world": world, "profile": profile, "seed": seed, "num_robots": num_robots})

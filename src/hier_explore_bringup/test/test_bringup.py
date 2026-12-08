@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import importlib.util
 import math
-from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
-import yaml
 
 from hier_explore_bringup import (
     ABLATION_PROFILES,
@@ -136,40 +133,3 @@ def test_ablation_profiles_and_mode_resolution():
         resolve_profile("nonexistent_profile")
     with pytest.raises(ValueError):
         resolve_profile("full", odom_mode="invalid_odom")
-
-
-def test_nav2_params_has_slam_toolbox_for_all_four_robots():
-    cfg = yaml.safe_load((REPO_ROOT / "config" / "nav2_multirobot_slam_params.yaml").read_text())
-    for i in range(1, 5):
-        ns = f"robot{i}"
-        assert ns in cfg and "slam_toolbox" in cfg[ns], f"Missing {ns}.slam_toolbox"
-        st = cfg[ns]["slam_toolbox"]["ros__parameters"]
-        assert st["scan_topic"] == "scan"
-        assert st["restamp_tf"] is True
-        assert st["throttle_scans"] == 2
-
-
-def test_multi_sim_launch_declares_required_arguments():
-    pytest.importorskip("launch")
-    launch_path = REPO_ROOT / "src" / "hier_explore_bringup" / "launch" / "multi_sim.launch.py"
-    spec = importlib.util.spec_from_file_location("multi_sim_launch", str(launch_path))
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    ld = mod.generate_launch_description()
-    declared = {
-        getattr(ent, "name", "")
-        for ent in ld.entities
-        if type(ent).__name__ == "DeclareLaunchArgument"
-    }
-    for req in (
-        "num_robots",
-        "world",
-        "spawn_seed",
-        "odom_mode",
-        "ablation_profile",
-        "planner_backend",
-        "headless",
-        "use_rviz",
-    ):
-        assert req in declared, f"Missing LaunchArgument: {req}"

@@ -1,44 +1,30 @@
-"""Live 3D preview of the running Gazebo world.
-
-The console is headless, so "look at the world" means asking gz-sim for a
-camera: spawn a static model carrying a camera sensor, bridge its image topic
-into ROS, and orbit it through the world's set_pose service. The rendering
-itself is the same EGL path the robots' cameras already use - no Gazebo GUI,
-no X server.
-
-Everything here is world-agnostic: the model is created by name into whatever
-world the sim metadata points at, so switching world only invalidates the
-model, never this code.
-"""
+"""Free-fly inspection camera using Gazebo Classic services."""
 
 from __future__ import annotations
 
 import json
-import logging
+import json
 import math
-import os
-import shutil
-import signal
-import subprocess
 import threading
-from pathlib import Path
 from typing import Any
 
-from .config import Settings
+import rospy
+from gazebo_msgs.msg import ModelState
+from gazebo_msgs.srv import DeleteModel, SetModelState, SpawnModel
+from geometry_msgs.msg import Pose, Point, Quaternion
 
-LOGGER = logging.getLogger(__name__)
+from .config import Settings
 
 MODEL = "preview_cam"
 TOPIC = "/preview_cam/image"
 
 _SDF = """<?xml version="1.0"?>
-<sdf version="1.9">
+<sdf version="1.6">
   <model name="{model}">
     <static>true</static>
     <pose>0 0 2.0 0 0 0</pose>
     <link name="link">
       <sensor name="cam" type="camera">
-        <topic>{topic}</topic>
         <update_rate>{fps:.0f}</update_rate>
         <always_on>true</always_on>
         <visualize>false</visualize>
@@ -54,6 +40,11 @@ _SDF = """<?xml version="1.0"?>
             <far>400</far>
           </clip>
         </camera>
+        <plugin name="preview_camera_ros" filename="libgazebo_ros_camera.so">
+          <cameraName>/preview_cam</cameraName>
+          <imageTopicName>image</imageTopicName>
+          <frameName>preview_camera</frameName>
+        </plugin>
       </sensor>
     </link>
   </model>
@@ -65,8 +56,6 @@ class WorldPreview:
     def __init__(self, settings: Settings, node: Any = None) -> None:
         self.settings = settings
         self.node = node
-        self.bridge: subprocess.Popen | None = None
-        self.helper: subprocess.Popen | None = None
         # Shoulder camera: the eye sits just behind the tracked robot and looks
         # along its heading.  Orbiting a fixed world point put the eye inside
         # walls in every indoor world; the space right behind a robot that got
@@ -82,287 +71,74 @@ class WorldPreview:
         self.active = False
         self._lock = threading.Lock()
 
-    # ------------------------------------------------------------------
-    # gz helpers
-    # ------------------------------------------------------------------
-    @staticmethod
-    def _gz() -> str | None:
-        return shutil.which("gz")
+    def _pose(self):
+        eye, quat, look = self._eye()
+        return Pose(Point(*eye), Quaternion(*quat)), look
 
-    def _env(self) -> dict[str, str]:
-        env = dict(os.environ)
-        env.setdefault("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp")
-        env.setdefault(
-            "CYCLONEDDS_URI",
-            f"file://{self.settings.root / 'config' / 'cyclonedds.xml'}",
-        )
-        env["SKIP_DDS_SHM_CLEAN"] = "1"
-        env["PYTHONUNBUFFERED"] = "1"
-        # The helper links gz-transport; RUNPATH only covers the executable's
-        # own dependencies, so the transitive gz libs need LD_LIBRARY_PATH.
-        gz_libs = [str(p) for p in sorted(Path("/opt/ros/lyrical/opt").glob("*/lib"))]
-        if gz_libs:
-            existing = env.get("LD_LIBRARY_PATH", "")
-            env["LD_LIBRARY_PATH"] = ":".join(gz_libs + ([existing] if existing else []))
-        return env
-
-    def world_name(self) -> str | None:
+    def world_name(self):
         try:
-            meta = json.loads(self.settings.sim_meta_path.read_text(encoding="utf-8"))
+            return json.loads(self.settings.sim_meta_path.read_text()).get("world_name")
         except (OSError, ValueError):
             return None
-        name = meta.get("world_name")
-        return str(name) if name else None
 
-    def _service(self, service: str, reqtype: str, request: str) -> tuple[bool, str]:
-        gz = self._gz()
-        if gz is None:
-            return False, "找不到 gz 命令"
-        argv = [
-            gz, "service", "-s", service, "--reqtype", reqtype,
-            "--reptype", "gz.msgs.Boolean", "--timeout", "3000", "--req", request,
-        ]
-        try:
-            done = subprocess.run(
-                argv, capture_output=True, text=True, timeout=10.0, env=self._env()
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            return False, str(exc)
-        output = ((done.stdout or "") + (done.stderr or "")).strip()
-        return done.returncode == 0, output[-300:]
+    def status(self):
+        return {"active": self.active, "world": self.world_name(), "ns": self.ns,
+                "pos": list(self.pos), "yaw": self.yaw, "pitch": self.pitch, "topic": TOPIC}
 
-    # ------------------------------------------------------------------
-    # public API
-    # ------------------------------------------------------------------
-    def status(self) -> dict[str, Any]:
-        return {
-            "active": self.active,
-            "world": self.world_name(),
-            "bridge": bool(self.bridge and self.bridge.poll() is None),
-            "ns": self.ns,
-            "yaw": round(self.yaw, 1),
-            "pitch": round(self.pitch, 1),
-            "pos": [round(v, 2) for v in self.pos],
-        }
-
-    def start(self, **view: Any) -> dict[str, Any]:
+    def start(self, **view):
         with self._lock:
-            if self._gz() is None:
-                raise RuntimeError("控制台环境里没有 gz 命令")
-            world = self.world_name()
-            if not world:
-                raise RuntimeError("没有仿真世界信息，先启动仿真")
-            self._write_sdf()
-            self._create_model(world)
-            self._start_bridge()
-            self._start_helper(world)
-            self.active = True
-            self._recenter(str(view.get("ns") or self.ns))
-        # An explicit ns in the request wins over the recentered default.
+            if not self.active:
+                self._recenter(view.get("ns") or self.ns)
+                try:
+                    rospy.wait_for_service("/gazebo/spawn_sdf_model", timeout=2.)
+                    pose, _ = self._pose()
+                    xml = _SDF.format(model=MODEL, fps=12, fov=1.18, width=640, height=360)
+                    spawn = rospy.ServiceProxy("/gazebo/spawn_sdf_model", SpawnModel)
+                    resp = spawn(MODEL, xml, "", pose, "world")
+                    if not resp.success and "already exists" not in resp.status_message.lower():
+                        return {"ok": False, "message": resp.status_message, **self.status()}
+                    self.active = True
+                except (rospy.ROSException, rospy.ServiceException) as exc:
+                    return {"ok": False, "message": str(exc), **self.status()}
         return self.set_view(**view)
 
-    def set_view(self, **view: Any) -> dict[str, Any]:
-        if not self.active:
-            return {"ok": False, "message": "预览未开启", **self.status()}
+    def set_view(self, **view):
         with self._lock:
-            ns = view.get("ns")
-            if ns and ns in self.settings.robots:
-                self.ns = ns
-                self._recenter(ns)
-            pos = view.get("pos")
-            if isinstance(pos, (list, tuple)) and len(pos) == 3:
-                self.pos = [
-                    max(-500.0, min(500.0, float(pos[0]))),
-                    max(-500.0, min(500.0, float(pos[1]))),
-                    max(0.1, min(60.0, float(pos[2]))),
-                ]
+            if not self.active:
+                return {"ok": False, "message": "请先启动预览", **self.status()}
+            if view.get("ns") in self.settings.robots and view["ns"] != self.ns:
+                self.ns = view["ns"]
+                self._recenter(self.ns)
+            if view.get("recenter"):
+                self._recenter(self.ns)
+            if view.get("pos") is not None:
+                self.pos = [max(-500., min(500., float(v))) for v in view["pos"]]
+                self.pos[2] = max(.1, min(60., self.pos[2]))
             if view.get("yaw") is not None:
-                self.yaw = float(view["yaw"]) % 360.0
+                self.yaw = float(view["yaw"]) % 360.
             if view.get("pitch") is not None:
-                # ±89: straight down at the floor, straight up at the roof.
-                self.pitch = min(89.0, max(-89.0, float(view["pitch"])))
-            eye, quat, look = self._eye()
-            world = self.world_name()
-            request = (
-                f'name: "{MODEL}" '
-                f"position: {{x: {eye[0]:.4f}, y: {eye[1]:.4f}, z: {eye[2]:.4f}}} "
-                f"orientation: {{x: {quat[0]:.6f}, y: {quat[1]:.6f}, "
-                f"z: {quat[2]:.6f}, w: {quat[3]:.6f}}}"
-            )
-            ok, output = self._push_pose(eye, quat, world, request)
-        if not ok:
-            # A restarted world lost the model; the next start() recreates it.
-            self.active = False
-            return {"ok": False, "message": output or "设置相机位姿失败", **self.status()}
-        return {
-            "ok": True,
-            **self.status(),
-            "look": [round(v, 2) for v in look],
-        }
+                self.pitch = min(89., max(-89., float(view["pitch"])))
+            pose, look = self._pose()
+            try:
+                service = rospy.ServiceProxy("/gazebo/set_model_state", SetModelState)
+                model = ModelState(model_name=MODEL, pose=pose, reference_frame="world")
+                resp = service(model)
+                if not resp.success:
+                    raise RuntimeError(resp.status_message)
+            except (rospy.ServiceException, RuntimeError) as exc:
+                self.active = False
+                return {"ok": False, "message": str(exc), **self.status()}
+            return {"ok": True, "look": list(look), **self.status()}
 
-    def stop(self) -> dict[str, Any]:
+    def stop(self):
         with self._lock:
-            self._stop_helper()
-            self._kill_bridge()
-            self.active = False
-        return {"ok": True, **self.status()}
-
-    # ------------------------------------------------------------------
-    # internals
-    # ------------------------------------------------------------------
-    def _write_sdf(self) -> Path:
-        path = self.settings.run_dir / f"{MODEL}.sdf"
-        path.write_text(
-            _SDF.format(
-                model=MODEL,
-                topic=TOPIC,
-                fps=15.0,
-                fov=1.15,
-                width=640,
-                height=360,
-            ),
-            encoding="utf-8",
-        )
-        return path
-
-    def _create_model(self, world: str) -> None:
-        path = self.settings.run_dir / f"{MODEL}.sdf"
-        # Recreate instead of reusing: a camera left over from an earlier start
-        # keeps its old resolution / topic, and gz ignores a second create.
-        self._service(
-            f"/world/{world}/remove", "gz.msgs.Entity", f'name: "{MODEL}" type: 2'
-        )
-        request = f'sdf_filename: "{path}"'
-        ok, output = self._service(f"/world/{world}/create", "gz.msgs.EntityFactory", request)
-        if not ok:
-            # "already exists" is the normal case for a second start; anything
-            # else (bad SDF) is worth surfacing in the log.
-            if "exist" not in output.lower():
-                raise RuntimeError(output or "创建预览相机失败")
-
-    def _start_helper(self, world: str) -> None:
-        """Spawn the persistent pose helper (see tools/preview_pose_bridge.cc)."""
-        self._stop_helper()
-        path = self.settings.console_dir / "bin" / "preview_pose_bridge"
-        if not path.is_file():
-            LOGGER.warning("preview helper missing: %s (falling back to gz service)", path)
-            return
-        try:
-            self.helper = subprocess.Popen(
-                [str(path), world, MODEL],
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                bufsize=1,
-                start_new_session=True,
-                env=self._env(),
-            )
-        except OSError as exc:
-            LOGGER.warning("preview helper failed to start: %r", exc)
-            self.helper = None
-
-    def _stop_helper(self) -> None:
-        process = self.helper
-        self.helper = None
-        if process is None or process.poll() is not None:
-            return
-        try:
-            if process.stdin is not None:
-                process.stdin.close()
-        except OSError:
-            pass
-        try:
-            process.wait(timeout=3.0)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-
-    def _push_pose(
-        self,
-        eye: tuple[float, float, float],
-        quat: tuple[float, float, float, float],
-        world: str,
-        request: str,
-    ) -> tuple[bool, str]:
-        """One pose, through the helper when possible.
-
-        The helper turns a ~400 ms process spawn into a ~1 ms write; 'gz
-        service' stays as the fallback so the console still works when the
-        helper has not been built.
-        """
-        helper = self.helper
-        if helper is not None and helper.poll() is None and helper.stdin is not None:
-            line = (
-                f"{eye[0]:.4f} {eye[1]:.4f} {eye[2]:.4f} "
-                f"{quat[0]:.6f} {quat[1]:.6f} {quat[2]:.6f} {quat[3]:.6f}\n"
-            )
-            try:
-                helper.stdin.write(line)
-                helper.stdin.flush()
-                return True, ""
-            except (BrokenPipeError, OSError, ValueError):
-                self._stop_helper()
-        return self._service(f"/world/{world}/set_pose", "gz.msgs.Pose", request)
-
-    def _kill_stray_bridges(self) -> None:
-        """Kill bridges left behind by a previous console process.
-
-        Two bridges on the same ROS topic interleave frames and the view stops
-        matching the camera pose; the console is SIGTERM'd far more often than
-        it exits cleanly, so this cannot rely on stop() having run.
-        """
-        marker = TOPIC.encode()
-        for entry in Path("/proc").iterdir():
-            if not entry.name.isdigit() or int(entry.name) == os.getpid():
-                continue
-            try:
-                cmd = (entry / "cmdline").read_bytes()
-            except OSError:
-                continue
-            if b"parameter_bridge" in cmd and marker in cmd:
+            if self.active:
                 try:
-                    os.kill(int(entry.name), signal.SIGTERM)
-                except OSError:
-                    continue
-
-    def _start_bridge(self) -> None:
-        self._kill_stray_bridges()
-        if self.bridge is not None and self.bridge.poll() is None:
-            return
-        argv = [
-            "ros2", "run", "ros_gz_bridge", "parameter_bridge",
-            f"{TOPIC}@sensor_msgs/msg/Image[gz.msgs.Image",
-        ]
-        log = open(self.settings.run_dir / "preview_bridge.log", "ab", buffering=0)
-        self.bridge = subprocess.Popen(
-            argv,
-            cwd=str(self.settings.root),
-            env=self._env(),
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-
-    def _kill_bridge(self) -> None:
-        process = self.bridge
-        self.bridge = None
-        if process is None or process.poll() is not None:
-            return
-        try:
-            os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            return
-        try:
-            process.wait(timeout=10.0)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+                    rospy.ServiceProxy("/gazebo/delete_model", DeleteModel)(MODEL)
+                except rospy.ServiceException:
+                    pass
+            self.active = False
+            return {"ok": True, **self.status()}
 
     def _robot_pose(self, ns: str | None = None) -> tuple[float, float, float]:
         """(x, y, yaw) of a robot in world, TF first."""

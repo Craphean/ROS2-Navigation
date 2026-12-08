@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Vehicle state/trajectory edge and projected raw lidar, sharing one ROS 1 node."""
+import math
 import os
 from pathlib import Path
 import sys
 import time
 
 import rospy
-from sensor_msgs.msg import PointCloud2
+from geometry_msgs.msg import TransformStamped
+from sensor_msgs.msg import LaserScan, PointCloud2
+import tf2_ros
 
-from cloud_scan import Projection, xyz_fields
+from cloud_scan import BINS, RANGE_MIN, Projection, xyz_fields
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ros1_ws/src/cav_control/scripts'))
 from ros1_vehicle import VehicleBridge
-from scan_link import ScanLink
 from link import fresh
 
 
@@ -34,7 +36,16 @@ def main():
     projection = Projection(values('LIDAR_X LIDAR_Y LIDAR_Z LIDAR_ROLL LIDAR_PITCH LIDAR_YAW'),
                             values('FRONT REAR HALF_WIDTH'), values('SCAN_LOW SCAN_HIGH'),
                             float(os.environ['SCAN_RANGE']))
-    scan = ScanLink('ros1', Path(os.environ['CAV_LINK_DIR']) / 'scan')
+    scan = rospy.Publisher('/robot1/scan', LaserScan, queue_size=1)
+    static = tf2_ros.StaticTransformBroadcaster()
+    laser = TransformStamped()
+    laser.header.stamp = rospy.Time.now()
+    laser.header.frame_id, laser.child_frame_id = 'robot1/base_footprint', 'robot1/base_scan'
+    laser.transform.translation.x, laser.transform.translation.y = values('LIDAR_X LIDAR_Y')
+    laser.transform.translation.z = sum(values('SCAN_LOW SCAN_HIGH')) / 2.
+    laser.transform.rotation.w = 1.
+    static.sendTransform(laser)
+    rospy.set_param('~publish_odom', True)
 
     def receive(msg):
         if msg.header.frame_id.lstrip('/') != os.environ['LIDAR_FRAME'].lstrip('/'):
@@ -48,7 +59,15 @@ def main():
         except ValueError as error:
             rospy.logwarn_throttle(2, str(error))
             return
-        scan.send_scan(msg.header.stamp.secs, msg.header.stamp.nsecs, ranges)
+        projected = LaserScan()
+        projected.header.stamp = msg.header.stamp
+        projected.header.frame_id = laser.child_frame_id
+        projected.angle_min = -math.pi
+        projected.angle_increment = 2 * math.pi / BINS
+        projected.angle_max = projected.angle_min + (BINS - 1) * projected.angle_increment
+        projected.range_min, projected.range_max = RANGE_MIN, float(os.environ['SCAN_RANGE'])
+        projected.ranges = [float(v) if v else math.nan for v in ranges]
+        scan.publish(projected)
 
     vehicle = VehicleBridge()
     sub = rospy.Subscriber(os.environ['CLOUD_TOPIC'], PointCloud2, receive,
@@ -62,7 +81,6 @@ def main():
     finally:
         sub.unregister()
         vehicle.close()
-        # Exiting the process closes the scan socket after rospy callbacks finish.
 
 
 if __name__ == '__main__':

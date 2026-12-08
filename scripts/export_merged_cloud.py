@@ -20,18 +20,16 @@ import sys
 import time
 
 import numpy as np
-import rclpy
-from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+import rospy
 from sensor_msgs.msg import PointCloud2
-from sensor_msgs_py import point_cloud2
+from sensor_msgs import point_cloud2
 
 FIELDS = ("x", "y", "z")
 
 
 def read_xyz(msg):
     """PointCloud2 -> (N, 3) float32 array."""
-    pts = point_cloud2.read_points_numpy(msg, field_names=FIELDS, skip_nans=True)
+    pts = list(point_cloud2.read_points(msg, field_names=FIELDS, skip_nans=True))
     pts = np.asarray(pts, dtype=np.float32)
     if pts.ndim != 2 or pts.shape[1] < 3:
         return np.empty((0, 3), dtype=np.float32)
@@ -83,9 +81,8 @@ def key_of(pts, voxel):
     return (idx[:, 0] << 42) | (idx[:, 1] << 21) | idx[:, 2]
 
 
-class CloudAccumulator(Node):
+class CloudAccumulator:
     def __init__(self, topic, voxel, zmin, zmax):
-        super().__init__("export_merged_cloud")
         self.voxel = float(voxel)
         self.zmin = float(zmin)
         self.zmax = float(zmax)
@@ -94,13 +91,9 @@ class CloudAccumulator(Node):
         self.dropped_z = 0
         self.last_growth = time.monotonic()
         self.started = time.monotonic()
-        self.create_subscription(
-            PointCloud2, topic, self.on_cloud, qos_profile_sensor_data
-        )
-        self.get_logger().info(
-            f"accumulating {topic} at {self.voxel:g} m voxels, "
-            f"z in [{self.zmin:g}, {self.zmax:g}]"
-        )
+        self.subscription = rospy.Subscriber(topic, PointCloud2, self.on_cloud, queue_size=1, buff_size=16 * 1024 * 1024)
+        rospy.loginfo(f"accumulating {topic} at {self.voxel:g} m voxels, "
+            f"z in [{self.zmin:g}, {self.zmax:g}]")
 
     def on_cloud(self, msg):
         pts = read_xyz(msg)
@@ -163,16 +156,16 @@ def main(argv=None):
     ap.add_argument("--checkpoint-sec", type=float, default=60.0)
     ap.add_argument("--ascii", action="store_true")
     ap.add_argument("--report", default="")
-    args = ap.parse_args(argv)
+    args = ap.parse_args(rospy.myargv()[1:] if argv is None else argv)
 
-    rclpy.init()
+    rospy.init_node("export_merged_cloud")
     node = CloudAccumulator(args.topic, args.voxel_size, args.min_z, args.max_z)
     next_ckpt = time.monotonic() + args.checkpoint_sec
     last_log = time.monotonic()
     reason = "max-duration"
     try:
-        while rclpy.ok():
-            rclpy.spin_once(node, timeout_sec=0.2)
+        while not rospy.is_shutdown():
+            time.sleep(0.2)
             now = time.monotonic()
             if args.max_duration > 0 and node.elapsed() > args.max_duration:
                 reason = "max-duration"
@@ -187,23 +180,19 @@ def main(argv=None):
             if args.checkpoint_sec > 0 and now > next_ckpt:
                 next_ckpt = now + args.checkpoint_sec
                 save(node, args.output, not args.ascii, args.report)
-                node.get_logger().info(
-                    f"checkpoint: {len(node.keys)} voxels, {node.frames} frames"
-                )
+                rospy.loginfo(f"checkpoint: {len(node.keys)} voxels, {node.frames} frames")
             if now - last_log > 10.0:
                 last_log = now
-                node.get_logger().info(
-                    f"{node.frames} frames, {len(node.keys)} voxels, "
-                    f"idle {node.idle_for():.0f}s"
-                )
+                rospy.loginfo(f"{node.frames} frames, {len(node.keys)} voxels, "
+                    f"idle {node.idle_for():.0f}s")
     except (KeyboardInterrupt, BaseException) as exc:  # noqa: BLE001
         reason = f"stopped ({type(exc).__name__})"
     finally:
         report = save(node, args.output, not args.ascii, args.report)
-        node.get_logger().info(f"done ({reason}): {json.dumps(report)}")
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rospy.loginfo(f"done ({reason}): {json.dumps(report)}")
+        node.subscription.unregister()
+        if not rospy.is_shutdown():
+            rospy.signal_shutdown("complete")
     return 0 if report["points"] else 1
 
 

@@ -26,3 +26,6 @@ docs/*.webm
 scripts/generate_paper_artifacts.py
 src/hier_explore_bench/hier_explore_bench/plot_paper_figs.py
 
+
+/devel/
+.catkin_tools/

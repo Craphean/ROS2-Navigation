@@ -15,7 +15,7 @@ file.  Memory grows with unique voxels, not with runtime:
     --output maps/tb3_3d_raw.pcd \
     --accumulate 3600 --voxel-size 0.05 --binary
 
-No Open3D/PCL dependency; only numpy and sensor_msgs_py are required.
+No Open3D/PCL dependency; only numpy and sensor_msgs are required.
 """
 
 import argparse
@@ -24,15 +24,12 @@ import sys
 import time
 
 import numpy as np
-import rclpy
-from rclpy.executors import ExternalShutdownException
-from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+import rospy
 from sensor_msgs.msg import PointCloud2
-from sensor_msgs_py import point_cloud2
+from sensor_msgs import point_cloud2
 
 
-class CloudSaver(Node):
+class CloudSaver:
     """Collects either one snapshot frame or an accumulated voxel set.
 
     ``/points_merged`` from merge_pointclouds.py is a *per-frame* merge of the
@@ -50,16 +47,10 @@ class CloudSaver(Node):
         accumulate_sec: float = 0.0,
         voxel_size: float = 0.0,
     ) -> None:
-        super().__init__("save_cloud_pcd")
         # octomap_server uses latch=false to avoid serializing the full tree
         # on every update; its point-cloud topic is published periodically
         # while a subscriber is present.
-        qos = QoSProfile(
-            history=HistoryPolicy.KEEP_LAST,
-            depth=1,
-            reliability=ReliabilityPolicy.BEST_EFFORT if ("points" in topic and topic.startswith("/robot")) else ReliabilityPolicy.RELIABLE,
-            durability=DurabilityPolicy.VOLATILE,
-        )
+
         self.message = None
         self.accumulate_sec = accumulate_sec
         self.voxel_size = voxel_size
@@ -67,10 +58,8 @@ class CloudSaver(Node):
         self._voxels: dict = {}
         self._loose: list = []
         self._last_report = time.monotonic()
-        self.subscription = self.create_subscription(
-            PointCloud2, topic, self.callback, qos
-        )
-        self.get_logger().info(f"Waiting for a cloud on {topic} ...")
+        self.subscription = rospy.Subscriber(topic, PointCloud2, self.callback, queue_size=1, buff_size=16 * 1024 * 1024)
+        rospy.loginfo(f"Waiting for a cloud on {topic} ...")
 
     def callback(self, msg: PointCloud2) -> None:
         self.message = msg
@@ -99,10 +88,8 @@ class CloudSaver(Node):
         now = time.monotonic()
         if now - self._last_report >= 10.0:
             self._last_report = now
-            self.get_logger().info(
-                f"Accumulating: {self.frames} frames, "
-                f"{self.accumulated_count()} voxels"
-            )
+            rospy.loginfo(f"Accumulating: {self.frames} frames, "
+                f"{self.accumulated_count()} voxels")
 
     def accumulated_count(self) -> int:
         return len(self._voxels) + sum(len(p) for p in self._loose)
@@ -175,10 +162,10 @@ def write_pcd(path: str, points: np.ndarray, binary: bool = False) -> None:
             handle.write(f"{x:.6f} {y:.6f} {z:.6f}\n")
 
 
-def _safe_log(node: Node, text: str) -> None:
+def _safe_log(node, text: str) -> None:
     """Log without dying when the ROS context is already shut down."""
     try:
-        node.get_logger().info(text)
+        rospy.loginfo(text)
     except Exception:
         print(text, file=sys.stderr)
 
@@ -219,46 +206,40 @@ def main(argv=None) -> int:
         help="While accumulating, rewrite the output every N seconds so a "
              "killed run still leaves a usable file (0 disables)",
     )
-    args, ros_args = parser.parse_known_args(argv)
+    args = parser.parse_args(rospy.myargv()[1:] if argv is None else argv)
 
     voxel_defaulted = False
     if args.accumulate > 0.0 and args.voxel_size <= 0.0:
         args.voxel_size = 0.05
         voxel_defaulted = True
 
-    rclpy.init(args=[sys.argv[0], *ros_args])
+    rospy.init_node("save_cloud_pcd")
     node = CloudSaver(
         args.topic,
         accumulate_sec=args.accumulate,
         voxel_size=args.voxel_size,
     )
     if voxel_defaulted:
-        node.get_logger().info(
-            "--voxel-size not given; using 0.05 m for accumulation."
-        )
+        rospy.loginfo("--voxel-size not given; using 0.05 m for accumulation.")
     try:
         deadline = time.monotonic() + args.timeout
-        while rclpy.ok() and node.message is None:
-            rclpy.spin_once(node, timeout_sec=0.1)
+        while not rospy.is_shutdown() and node.message is None:
+            time.sleep(0.1)
             if time.monotonic() > deadline:
                 break
         if node.message is None:
-            node.get_logger().error(
-                f"No cloud received on {args.topic} within {args.timeout:.1f}s"
-            )
+            rospy.logerr(f"No cloud received on {args.topic} within {args.timeout:.1f}s")
             return 1
 
         if args.accumulate > 0.0:
-            node.get_logger().info(
-                f"Accumulating frames from {args.topic} for "
+            rospy.loginfo(f"Accumulating frames from {args.topic} for "
                 f"{args.accumulate:.1f}s; checkpointing every "
-                f"{args.checkpoint_sec:.0f}s to {args.output} ..."
-            )
+                f"{args.checkpoint_sec:.0f}s to {args.output} ...")
             accumulate_deadline = time.monotonic() + args.accumulate
             next_checkpoint = time.monotonic() + args.checkpoint_sec
             try:
-                while rclpy.ok() and time.monotonic() < accumulate_deadline:
-                    rclpy.spin_once(node, timeout_sec=0.1)
+                while not rospy.is_shutdown() and time.monotonic() < accumulate_deadline:
+                    time.sleep(0.1)
                     if (
                         args.checkpoint_sec > 0.0
                         and time.monotonic() >= next_checkpoint
@@ -284,9 +265,7 @@ def main(argv=None) -> int:
 
             points = node.collected_points()
             if points.size == 0:
-                node.get_logger().error(
-                    "No valid points parsed from accumulated frames."
-                )
+                rospy.logerr("No valid points parsed from accumulated frames.")
                 return 1
         else:
             points = parse_points(node.message)
@@ -297,13 +276,11 @@ def main(argv=None) -> int:
         frame_id = (
             node.message.header.frame_id if node.message else "world"
         )
-        node.get_logger().info(
-            f"Wrote {len(points)} points to {args.output} (frame_id={frame_id})"
-        )
+        rospy.loginfo(f"Wrote {len(points)} points to {args.output} (frame_id={frame_id})")
         return 0
     finally:
-        node.destroy_node()
-        rclpy.shutdown()
+        node.subscription.unregister()
+        rospy.signal_shutdown("complete")
 
 
 if __name__ == "__main__":

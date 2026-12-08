@@ -47,7 +47,7 @@ def build_reference(data, resolution=0.05, clearance=0.0):
     if any(not math.isfinite(s) or s > MAX_CELLS for s in spans):
         raise ValueError('reference exceeds grid size limit')
     # Suppress only roundoff for exact-multiple dimensions.
-    w, h = (math.ceil(math.nextafter(s, 0.0)) for s in spans)
+    w, h = (math.ceil(np.nextafter(s, 0.0)) for s in spans)
     if w * h > MAX_CELLS or min(w, h) < 1:
         raise ValueError('invalid reference grid size')
     x0 = xmin + np.arange(w) * resolution

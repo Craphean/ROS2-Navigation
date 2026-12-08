@@ -9,30 +9,13 @@
 #include <utility>
 #include <vector>
 
-#include <geometry_msgs/msg/transform_stamped.hpp>
-#include <rclcpp/rclcpp.hpp>
-#include <sensor_msgs/msg/point_cloud2.hpp>
-#include <sensor_msgs/msg/point_field.hpp>
-#if __has_include(<tf2/exceptions.hpp>)
-#include <tf2/exceptions.hpp>
-#else
+#include <geometry_msgs/TransformStamped.h>
+#include <ros/ros.h>
+#include <sensor_msgs/PointCloud2.h>
+#include <sensor_msgs/PointField.h>
 #include <tf2/exceptions.h>
-#endif
-#if __has_include(<tf2/time.hpp>)
-#include <tf2/time.hpp>
-#else
-#include <tf2/time.h>
-#endif
-#if __has_include(<tf2_ros/buffer.hpp>)
-#include <tf2_ros/buffer.hpp>
-#else
 #include <tf2_ros/buffer.h>
-#endif
-#if __has_include(<tf2_ros/transform_listener.hpp>)
-#include <tf2_ros/transform_listener.hpp>
-#else
 #include <tf2_ros/transform_listener.h>
-#endif
 
 #include "se2_map_merge/cloud_filter.hpp"
 #include "se2_map_merge/types.hpp"
@@ -51,12 +34,12 @@ std::string strip_leading_slash(std::string s)
 }
 
 bool extract_xyz_float32(
-  const sensor_msgs::msg::PointCloud2 & msg,
+  const sensor_msgs::PointCloud2 & msg,
   std::vector<Point3D> & out)
 {
   int off_x = -1, off_y = -1, off_z = -1;
   for (const auto & f : msg.fields) {
-    if (f.datatype != sensor_msgs::msg::PointField::FLOAT32) {
+    if (f.datatype != sensor_msgs::PointField::FLOAT32) {
       continue;
     }
     if (f.name == "x") {
@@ -88,12 +71,12 @@ bool extract_xyz_float32(
   return true;
 }
 
-sensor_msgs::msg::PointCloud2 make_xyz32_cloud(
+sensor_msgs::PointCloud2 make_xyz32_cloud(
   const std::vector<Point3D> & pts,
   const std::string & frame_id,
-  const rclcpp::Time & stamp)
+  const ros::Time & stamp)
 {
-  sensor_msgs::msg::PointCloud2 msg;
+  sensor_msgs::PointCloud2 msg;
   msg.header.stamp = stamp;
   msg.header.frame_id = frame_id;
   msg.height = 1;
@@ -108,7 +91,7 @@ sensor_msgs::msg::PointCloud2 make_xyz32_cloud(
   for (int i = 0; i < 3; ++i) {
     msg.fields[i].name = names[i];
     msg.fields[i].offset = static_cast<uint32_t>(i * 4);
-    msg.fields[i].datatype = sensor_msgs::msg::PointField::FLOAT32;
+    msg.fields[i].datatype = sensor_msgs::PointField::FLOAT32;
     msg.fields[i].count = 1;
   }
 
@@ -122,77 +105,54 @@ sensor_msgs::msg::PointCloud2 make_xyz32_cloud(
 
 }  // namespace
 
-class CloudMergerNode : public rclcpp::Node
+class CloudMergerNode
 {
 public:
   CloudMergerNode()
-  : Node("cloud_merger_node")
+  : private_nh_("~")
   {
-    if (!this->has_parameter("use_sim_time")) {
-      this->declare_parameter<bool>("use_sim_time", true);
-    }
-    this->declare_parameter<std::vector<std::string>>(
-      "robots", std::vector<std::string>{"robot1", "robot2"});
-    this->declare_parameter<std::string>("world_frame", "world");
-    this->declare_parameter<std::string>("output_topic", "/points_merged");
-    this->declare_parameter<double>("voxel_size", 0.02);
-    this->declare_parameter<double>("publish_rate", 2.0);
-    this->declare_parameter<double>("min_z", 0.05);
-    this->declare_parameter<double>("max_z", 3.0);
-    this->declare_parameter<double>("min_range", 0.10);
-    this->declare_parameter<double>("max_range", 12.0);
-    this->declare_parameter<double>("tf_timeout", 0.05);
-    this->declare_parameter<double>("max_tf_skew", 0.15);
-    this->declare_parameter<double>("footprint_x_min", -0.22);
-    this->declare_parameter<double>("footprint_x_max", 0.22);
-    this->declare_parameter<double>("footprint_y_min", -0.18);
-    this->declare_parameter<double>("footprint_y_max", 0.18);
-    this->declare_parameter<double>("footprint_z_max", 0.05);
 
-    robots_ = this->get_parameter("robots").as_string_array();
-    world_frame_ = this->get_parameter("world_frame").as_string();
-    const std::string output_topic = this->get_parameter("output_topic").as_string();
-    tf_timeout_ = this->get_parameter("tf_timeout").as_double();
-    max_tf_skew_ = this->get_parameter("max_tf_skew").as_double();
+    robots_ = private_nh_.param<std::vector<std::string>>("robots", std::vector<std::string>{"robot1", "robot2"});
+    world_frame_ = private_nh_.param<std::string>("world_frame", "world");
+    const std::string output_topic = private_nh_.param<std::string>("output_topic", "/points_merged");
+    tf_timeout_ = private_nh_.param<double>("tf_timeout", 0.05);
+    max_tf_skew_ = private_nh_.param<double>("max_tf_skew", 0.15);
 
-    params_.voxel_size = this->get_parameter("voxel_size").as_double();
-    params_.min_z = this->get_parameter("min_z").as_double();
-    params_.max_z = this->get_parameter("max_z").as_double();
-    params_.min_range = this->get_parameter("min_range").as_double();
-    params_.max_range = this->get_parameter("max_range").as_double();
-    params_.footprint_x_min = this->get_parameter("footprint_x_min").as_double();
-    params_.footprint_x_max = this->get_parameter("footprint_x_max").as_double();
-    params_.footprint_y_min = this->get_parameter("footprint_y_min").as_double();
-    params_.footprint_y_max = this->get_parameter("footprint_y_max").as_double();
-    params_.footprint_z_max = this->get_parameter("footprint_z_max").as_double();
+    params_.voxel_size = private_nh_.param<double>("voxel_size", 0.02);
+    params_.min_z = private_nh_.param<double>("min_z", 0.05);
+    params_.max_z = private_nh_.param<double>("max_z", 3.0);
+    params_.min_range = private_nh_.param<double>("min_range", 0.10);
+    params_.max_range = private_nh_.param<double>("max_range", 12.0);
+    params_.footprint_x_min = private_nh_.param<double>("footprint_x_min", -0.22);
+    params_.footprint_x_max = private_nh_.param<double>("footprint_x_max", 0.22);
+    params_.footprint_y_min = private_nh_.param<double>("footprint_y_min", -0.18);
+    params_.footprint_y_max = private_nh_.param<double>("footprint_y_max", 0.18);
+    params_.footprint_z_max = private_nh_.param<double>("footprint_z_max", 0.05);
 
-    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock(), tf2::durationFromSec(30.0));
+    tf_buffer_ = std::make_shared<tf2_ros::Buffer>(ros::Duration(30.0));
     tf_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf_buffer_);
 
-    const auto sensor_qos = rclcpp::SensorDataQoS();
     for (const auto & r : robots_) {
       const std::string ns = strip_leading_slash(r);
       const std::string topic = "/" + ns + "/points";
       subs_.push_back(
-        this->create_subscription<sensor_msgs::msg::PointCloud2>(
-          topic, sensor_qos,
-          [this, ns](const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+        nh_.subscribe<sensor_msgs::PointCloud2>(
+          topic, 2,
+          [this, ns](const sensor_msgs::PointCloud2::ConstPtr msg) {
             std::lock_guard<std::mutex> lock(mutex_);
             latest_[ns] = msg;
           }));
-      RCLCPP_INFO(this->get_logger(), "Subscribing to %s", topic.c_str());
+      ROS_INFO("Subscribing to %s", topic.c_str());
     }
 
-    pub_ = this->create_publisher<sensor_msgs::msg::PointCloud2>(output_topic, 5);
+    pub_ = nh_.advertise<sensor_msgs::PointCloud2>(output_topic, 5);
 
-    const double rate = std::max(0.2, this->get_parameter("publish_rate").as_double());
-    timer_ = this->create_wall_timer(
-      std::chrono::milliseconds(static_cast<int64_t>(1000.0 / rate)),
-      [this]() { publish_merged(); });
+    const double rate = std::max(0.2, private_nh_.param<double>("publish_rate", 2.0));
+    timer_ = nh_.createWallTimer(
+      ros::WallDuration(1.0 / rate),
+      [this](const ros::WallTimerEvent &) { publish_merged(); });
 
-    RCLCPP_INFO(
-      this->get_logger(),
-      "C++ CloudMergerNode active for %zu robot(s) -> %s (voxel=%.3fm, rate=%.1fHz)",
+    ROS_INFO("C++ CloudMergerNode active for %zu robot(s) -> %s (voxel=%.3fm, rate=%.1fHz)",
       robots_.size(), output_topic.c_str(), params_.voxel_size, rate);
   }
 
@@ -216,7 +176,7 @@ private:
 
   void publish_merged()
   {
-    std::vector<std::pair<std::string, sensor_msgs::msg::PointCloud2::SharedPtr>> batch;
+    std::vector<std::pair<std::string, sensor_msgs::PointCloud2::ConstPtr>> batch;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       for (const auto & r : robots_) {
@@ -240,31 +200,26 @@ private:
       }
 
       const std::string src_frame = normalized_frame(robot, msg->header.frame_id);
-      const bool has_stamp = (msg->header.stamp.sec != 0 || msg->header.stamp.nanosec != 0);
-      geometry_msgs::msg::TransformStamped tf_msg;
+      const bool has_stamp = (msg->header.stamp.sec != 0 || msg->header.stamp.nsec != 0);
+      geometry_msgs::TransformStamped tf_msg;
       bool got_tf = false;
       bool used_latest = false;
 
-      const tf2::TimePoint lookup_time = has_stamp
-        ? tf2::TimePoint(
-            std::chrono::seconds(msg->header.stamp.sec) +
-            std::chrono::nanoseconds(msg->header.stamp.nanosec))
-        : tf2::TimePointZero;
+      const ros::Time lookup_time = msg->header.stamp;
 
       try {
         tf_msg = tf_buffer_->lookupTransform(
-          world_frame_, src_frame, lookup_time, tf2::durationFromSec(tf_timeout_));
+          world_frame_, src_frame, lookup_time, ros::Duration(tf_timeout_));
         got_tf = true;
       } catch (const tf2::TransformException &) {
         if (has_stamp) {
           try {
             tf_msg = tf_buffer_->lookupTransform(
-              world_frame_, src_frame, tf2::TimePointZero);
+              world_frame_, src_frame, ros::Time(0));
             got_tf = true;
             used_latest = true;
           } catch (const tf2::TransformException & exc) {
-            RCLCPP_WARN_THROTTLE(
-              this->get_logger(), *this->get_clock(), 5000,
+            ROS_WARN_THROTTLE(5.0,
               "TF %s -> %s unavailable: %s", world_frame_.c_str(), src_frame.c_str(), exc.what());
           }
         }
@@ -275,16 +230,15 @@ private:
 
       const double cloud_sec =
         static_cast<double>(msg->header.stamp.sec) +
-        static_cast<double>(msg->header.stamp.nanosec) * 1e-9;
+        static_cast<double>(msg->header.stamp.nsec) * 1e-9;
 
       if (used_latest && has_stamp) {
         const double tf_sec =
           static_cast<double>(tf_msg.header.stamp.sec) +
-          static_cast<double>(tf_msg.header.stamp.nanosec) * 1e-9;
+          static_cast<double>(tf_msg.header.stamp.nsec) * 1e-9;
         const double skew = std::abs(tf_sec - cloud_sec);
         if (skew > max_tf_skew_) {
-          RCLCPP_WARN_THROTTLE(
-            this->get_logger(), *this->get_clock(), 2000,
+          ROS_WARN_THROTTLE(2.0,
             "%s: dropping cloud (TF skew %.2fs > %.2fs)",
             robot.c_str(), skew, max_tf_skew_);
           continue;
@@ -300,8 +254,7 @@ private:
               cloud_sec - prev.stamp_sec, dist,
               params_.max_robot_speed_mps, params_.pose_step_margin_m))
           {
-            RCLCPP_WARN_THROTTLE(
-              this->get_logger(), *this->get_clock(), 2000,
+            ROS_WARN_THROTTLE(2.0,
               "%s: dropping cloud, pose jumped %.2fm in %.2fs",
               robot.c_str(), dist, cloud_sec - prev.stamp_sec);
             continue;
@@ -324,9 +277,11 @@ private:
     if (downsampled.empty()) {
       return;
     }
-    pub_->publish(make_xyz32_cloud(downsampled, world_frame_, this->now()));
+    pub_.publish(make_xyz32_cloud(downsampled, world_frame_, ros::Time::now()));
   }
 
+  ros::NodeHandle nh_;
+  ros::NodeHandle private_nh_;
   std::mutex mutex_;
   std::vector<std::string> robots_;
   std::string world_frame_;
@@ -336,20 +291,19 @@ private:
 
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
-  std::vector<rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr> subs_;
-  std::unordered_map<std::string, sensor_msgs::msg::PointCloud2::SharedPtr> latest_;
+  std::vector<ros::Subscriber> subs_;
+  std::unordered_map<std::string, sensor_msgs::PointCloud2::ConstPtr> latest_;
   std::unordered_map<std::string, AcceptedPose> accepted_poses_;
-  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub_;
-  rclcpp::TimerBase::SharedPtr timer_;
+  ros::Publisher pub_;
+  ros::TimerBase::ConstPtr timer_;
 };
 
 }  // namespace se2_map_merge
 
 int main(int argc, char ** argv)
 {
-  rclcpp::init(argc, argv);
-  auto node = std::make_shared<se2_map_merge::CloudMergerNode>();
-  rclcpp::spin(node);
-  rclcpp::shutdown();
+  ros::init(argc, argv, "cloud_merger_node");
+  se2_map_merge::CloudMergerNode node;
+  ros::spin();
   return 0;
 }

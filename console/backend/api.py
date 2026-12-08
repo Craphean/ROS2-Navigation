@@ -7,7 +7,7 @@ import importlib.util
 import json
 import re
 import time
-from typing import Any
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
@@ -46,8 +46,8 @@ class LoginBody(BaseModel):
 
 
 class SimStartBody(BaseModel):
-    world: str | None = None
-    mode: str | None = None
+    world: Optional[str] = None
+    mode: Optional[str] = None
     headless: bool = True
 
 
@@ -56,13 +56,13 @@ class CloudSaveBody(BaseModel):
 
 
 class WorldViewBody(BaseModel):
-    ns: str | None = None
-    yaw: float | None = None
-    pitch: float | None = None
-    pos: list[float] | None = None
+    ns: Optional[str] = None
+    yaw: Optional[float] = None
+    pitch: Optional[float] = None
+    pos: Optional[List[float]] = None
     # Kept so an older tab does not 422 while it is still open.
-    distance: float | None = None
-    target: list[float] | None = None
+    distance: Optional[float] = None
+    target: Optional[List[float]] = None
 
 
 class SimRestartBody(SimStartBody):
@@ -70,7 +70,7 @@ class SimRestartBody(SimStartBody):
 
 
 # Worlds tb3_multi_explore_slam.sh can load; the UI only offers these.
-WORLDS: tuple[dict[str, str], ...] = (
+WORLDS: Tuple[Dict[str, str], ...] = (
     {"id": "mine", "label": "矿井 mine"},
     {"id": "house", "label": "住宅 house"},
     {"id": "hospital", "label": "医院 hospital"},
@@ -94,16 +94,22 @@ class DetectionBox(BaseModel):
 
 class DetectionBody(BaseModel):
     ns: str
-    ts: float | None = None
+    ts: Optional[float] = None
     frame_id: str = ""
-    boxes: list[DetectionBox] = Field(default_factory=list)
+    boxes: List[DetectionBox] = Field(default_factory=list)
 
 
 # ----------------------------------------------------------------------
 # Session / health
 # ----------------------------------------------------------------------
+async def run_blocking(func, *args, **kwargs):
+    from functools import partial
+
+    return await asyncio.get_running_loop().run_in_executor(None, partial(func, *args, **kwargs))
+
+
 @router.get("/health")
-async def health(request: Request) -> dict[str, Any]:
+async def health(request: Request) -> Dict[str, Any]:
     node = request.app.state.node
     proc = request.app.state.proc
     meta = node.store.map_meta()
@@ -117,14 +123,14 @@ async def health(request: Request) -> dict[str, Any]:
 
 
 @router.get("/state")
-async def state(request: Request) -> dict[str, Any]:
+async def state(request: Request) -> Dict[str, Any]:
     node = request.app.state.node
     engine = request.app.state.engine
     return node.store.snapshot(engine.snapshot(), time.time())
 
 
 @router.post("/login")
-async def login(request: Request, response: Response, body: LoginBody) -> dict[str, Any]:
+async def login(request: Request, response: Response, body: LoginBody) -> Dict[str, Any]:
     settings = request.app.state.settings
     if not body.token or body.token != settings.token:
         raise HTTPException(status_code=401, detail="口令错误")
@@ -139,13 +145,13 @@ async def login(request: Request, response: Response, body: LoginBody) -> dict[s
 
 
 @router.post("/logout")
-async def logout(response: Response) -> dict[str, Any]:
+async def logout(response: Response) -> Dict[str, Any]:
     response.delete_cookie(COOKIE_NAME)
     return {"ok": True}
 
 
 @router.get("/session")
-async def session(request: Request) -> dict[str, Any]:
+async def session(request: Request) -> Dict[str, Any]:
     return {"role": "operator" if is_operator(request) else "viewer"}
 
 
@@ -153,7 +159,7 @@ async def session(request: Request) -> dict[str, Any]:
 # Map
 # ----------------------------------------------------------------------
 @router.get("/map/meta")
-async def map_meta(request: Request) -> dict[str, Any]:
+async def map_meta(request: Request) -> Dict[str, Any]:
     meta = request.app.state.node.store.map_meta()
     if meta is None:
         raise HTTPException(status_code=404, detail="地图尚未生成")
@@ -163,7 +169,7 @@ async def map_meta(request: Request) -> dict[str, Any]:
 @router.get("/map.png")
 async def map_png(request: Request) -> Response:
     node = request.app.state.node
-    cache: dict[str, Any] = request.app.state.map_cache
+    cache: Dict[str, Any] = request.app.state.map_cache
     message, seq = node.store.map_snapshot()
     if message is None:
         raise HTTPException(status_code=404, detail="地图尚未生成")
@@ -183,22 +189,12 @@ async def map_png(request: Request) -> Response:
 
 
 @router.post("/map/save", dependencies=[Depends(require_operator)])
-async def save_map(request: Request) -> dict[str, Any]:
+async def save_map(request: Request) -> Dict[str, Any]:
     settings = request.app.state.settings
     stamp = time.strftime("%Y%m%d_%H%M%S")
     target = settings.root / "maps" / f"inspection_{stamp}"
     target.parent.mkdir(parents=True, exist_ok=True)
-    argv = [
-        "ros2",
-        "run",
-        "nav2_map_server",
-        "map_saver_cli",
-        "-f",
-        str(target),
-        "--ros-args",
-        "-r",
-        "map:=/map",
-    ]
+    argv = ["rosrun", "map_server", "map_saver", "-f", str(target), "map:=/map"]
     try:
         process = await asyncio.create_subprocess_exec(
             *argv,
@@ -208,6 +204,8 @@ async def save_map(request: Request) -> dict[str, Any]:
         )
         stdout, _ = await asyncio.wait_for(process.communicate(), timeout=30.0)
     except asyncio.TimeoutError:
+        process.kill()
+        await process.communicate()
         raise HTTPException(status_code=504, detail="保存地图超时")
     if process.returncode != 0:
         raise HTTPException(
@@ -217,7 +215,7 @@ async def save_map(request: Request) -> dict[str, Any]:
 
 
 @router.post("/cloud/save", dependencies=[Depends(require_operator)])
-async def save_cloud(request: Request, body: CloudSaveBody | None = None) -> dict[str, Any]:
+async def save_cloud(request: Request, body: Optional[CloudSaveBody] = None) -> Dict[str, Any]:
     """Export the accumulated 3D cloud as PCD.
 
     Written from the console's own voxel cache, which uses the same hash and
@@ -235,7 +233,7 @@ async def save_cloud(request: Request, body: CloudSaveBody | None = None) -> dic
     binary = True if body is None else body.binary
     writer = _pcd_writer(settings)
     try:
-        await asyncio.to_thread(writer, target, points, binary)
+        await run_blocking(writer, target, points, binary)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"写入失败: {exc}") from exc
     return {
@@ -295,7 +293,7 @@ async def _take_manual_control(request: Request) -> None:
     proc = request.app.state.proc
     node = request.app.state.node
     if proc.exploration_status().get("running"):
-        await asyncio.to_thread(proc.stop_exploration)
+        await run_blocking(proc.stop_exploration)
         request.app.state.hub.publish_nowait(
             {
                 "type": "event",
@@ -316,7 +314,7 @@ async def _take_manual_control(request: Request) -> None:
 
 
 @router.post("/robot/{ns}/goal", dependencies=[Depends(require_operator)])
-async def robot_goal(request: Request, ns: str, body: GoalBody) -> dict[str, Any]:
+async def robot_goal(request: Request, ns: str, body: GoalBody) -> Dict[str, Any]:
     _check_ns(request, ns)
     node = request.app.state.node
     if not node.nav_clients[ns].server_is_ready():
@@ -331,14 +329,14 @@ async def robot_goal(request: Request, ns: str, body: GoalBody) -> dict[str, Any
 
 
 @router.post("/robot/{ns}/cancel", dependencies=[Depends(require_operator)])
-async def robot_cancel(request: Request, ns: str) -> dict[str, Any]:
+async def robot_cancel(request: Request, ns: str) -> Dict[str, Any]:
     _check_ns(request, ns)
     await request.app.state.node.cancel_goal(ns)
     return {"ok": True}
 
 
 @router.post("/robot/{ns}/recall", dependencies=[Depends(require_operator)])
-async def robot_recall(request: Request, ns: str) -> dict[str, Any]:
+async def robot_recall(request: Request, ns: str) -> Dict[str, Any]:
     _check_ns(request, ns)
     node = request.app.state.node
     meta = request.app.state.settings.sim_meta_path
@@ -360,13 +358,13 @@ async def robot_recall(request: Request, ns: str) -> dict[str, Any]:
 # Missions
 # ----------------------------------------------------------------------
 @router.get("/missions")
-async def list_missions(request: Request) -> dict[str, Any]:
+async def list_missions(request: Request) -> Dict[str, Any]:
     engine = request.app.state.engine
     return {"missions": engine.list_missions(), "active": engine.snapshot()}
 
 
 @router.post("/missions", dependencies=[Depends(require_operator)])
-async def create_mission(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+async def create_mission(request: Request, payload: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     engine = request.app.state.engine
     try:
         mission = engine.create(payload)
@@ -376,7 +374,7 @@ async def create_mission(request: Request, payload: dict[str, Any] = Body(...)) 
 
 
 @router.get("/missions/{mission_id}")
-async def get_mission(request: Request, mission_id: str) -> dict[str, Any]:
+async def get_mission(request: Request, mission_id: str) -> Dict[str, Any]:
     engine = request.app.state.engine
     mission = engine.missions.get(mission_id)
     if mission is None:
@@ -386,8 +384,8 @@ async def get_mission(request: Request, mission_id: str) -> dict[str, Any]:
 
 @router.post("/missions/{mission_id}/waypoints", dependencies=[Depends(require_operator)])
 async def append_waypoint(
-    request: Request, mission_id: str, payload: dict[str, Any] = Body(...)
-) -> dict[str, Any]:
+    request: Request, mission_id: str, payload: Dict[str, Any] = Body(...)
+) -> Dict[str, Any]:
     engine = request.app.state.engine
     try:
         mission = engine.append_waypoint(mission_id, payload)
@@ -401,7 +399,7 @@ async def append_waypoint(
 )
 async def delete_waypoint(
     request: Request, mission_id: str, index: int
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     try:
         mission = request.app.state.engine.delete_waypoint(mission_id, index)
     except ValueError as exc:
@@ -412,7 +410,7 @@ async def delete_waypoint(
 @router.delete(
     "/missions/{mission_id}/waypoints", dependencies=[Depends(require_operator)]
 )
-async def clear_waypoints(request: Request, mission_id: str) -> dict[str, Any]:
+async def clear_waypoints(request: Request, mission_id: str) -> Dict[str, Any]:
     try:
         mission = request.app.state.engine.clear_waypoints(mission_id)
     except ValueError as exc:
@@ -421,14 +419,14 @@ async def clear_waypoints(request: Request, mission_id: str) -> dict[str, Any]:
 
 
 class MissionOptionsBody(BaseModel):
-    robot: str | None = None
-    loop: bool | None = None
+    robot: Optional[str] = None
+    loop: Optional[bool] = None
 
 
 @router.post("/missions/{mission_id}/options", dependencies=[Depends(require_operator)])
 async def mission_options(
     request: Request, mission_id: str, body: MissionOptionsBody
-) -> dict[str, Any]:
+) -> Dict[str, Any]:
     try:
         mission = request.app.state.engine.update_options(
             mission_id, robot=body.robot, loop=body.loop
@@ -439,7 +437,7 @@ async def mission_options(
 
 
 @router.post("/missions/{mission_id}/start", dependencies=[Depends(require_operator)])
-async def start_mission(request: Request, mission_id: str) -> dict[str, Any]:
+async def start_mission(request: Request, mission_id: str) -> Dict[str, Any]:
     engine = request.app.state.engine
     try:
         mission = engine.start(mission_id)
@@ -449,7 +447,7 @@ async def start_mission(request: Request, mission_id: str) -> dict[str, Any]:
 
 
 @router.post("/missions/{mission_id}/pause", dependencies=[Depends(require_operator)])
-async def pause_mission(request: Request, mission_id: str) -> dict[str, Any]:
+async def pause_mission(request: Request, mission_id: str) -> Dict[str, Any]:
     engine = request.app.state.engine
     try:
         mission = engine.pause()
@@ -459,7 +457,7 @@ async def pause_mission(request: Request, mission_id: str) -> dict[str, Any]:
 
 
 @router.post("/missions/{mission_id}/resume", dependencies=[Depends(require_operator)])
-async def resume_mission(request: Request, mission_id: str) -> dict[str, Any]:
+async def resume_mission(request: Request, mission_id: str) -> Dict[str, Any]:
     engine = request.app.state.engine
     try:
         mission = engine.resume(mission_id)
@@ -469,7 +467,7 @@ async def resume_mission(request: Request, mission_id: str) -> dict[str, Any]:
 
 
 @router.post("/missions/{mission_id}/skip", dependencies=[Depends(require_operator)])
-async def skip_waypoint(request: Request, mission_id: str) -> dict[str, Any]:
+async def skip_waypoint(request: Request, mission_id: str) -> Dict[str, Any]:
     engine = request.app.state.engine
     try:
         mission = engine.skip()
@@ -479,7 +477,7 @@ async def skip_waypoint(request: Request, mission_id: str) -> dict[str, Any]:
 
 
 @router.post("/missions/{mission_id}/stop", dependencies=[Depends(require_operator)])
-async def stop_mission(request: Request, mission_id: str) -> dict[str, Any]:
+async def stop_mission(request: Request, mission_id: str) -> Dict[str, Any]:
     engine = request.app.state.engine
     try:
         mission = engine.stop()
@@ -492,7 +490,7 @@ async def stop_mission(request: Request, mission_id: str) -> dict[str, Any]:
 # Teleop / estop
 # ----------------------------------------------------------------------
 @router.post("/teleop/lease", dependencies=[Depends(require_operator)])
-async def teleop_lease(request: Request, body: LeaseBody) -> dict[str, Any]:
+async def teleop_lease(request: Request, body: LeaseBody) -> Dict[str, Any]:
     _check_ns(request, body.ns)
     owner = request.headers.get("x-client-id") or (
         request.client.host if request.client else "web"
@@ -506,13 +504,13 @@ async def teleop_lease(request: Request, body: LeaseBody) -> dict[str, Any]:
 
 
 @router.post("/teleop/release", dependencies=[Depends(require_operator)])
-async def teleop_release(request: Request) -> dict[str, Any]:
+async def teleop_release(request: Request) -> Dict[str, Any]:
     await request.app.state.teleop.release()
     return {"ok": True}
 
 
 @router.post("/teleop/cmd", dependencies=[Depends(require_operator)])
-async def teleop_cmd(request: Request, body: CmdBody) -> dict[str, Any]:
+async def teleop_cmd(request: Request, body: CmdBody) -> Dict[str, Any]:
     try:
         request.app.state.teleop.set_cmd(body.ns, body.vx, body.wz)
     except Exception as exc:  # noqa: BLE001
@@ -521,14 +519,14 @@ async def teleop_cmd(request: Request, body: CmdBody) -> dict[str, Any]:
 
 
 @router.post("/estop", dependencies=[Depends(require_operator)])
-async def estop(request: Request) -> dict[str, Any]:
+async def estop(request: Request) -> Dict[str, Any]:
     await request.app.state.teleop.estop()
     request.app.state.engine.estop()
     return {"ok": True, "exploration_halted": True}
 
 
 @router.post("/estop/clear", dependencies=[Depends(require_operator)])
-async def clear_estop(request: Request) -> dict[str, Any]:
+async def clear_estop(request: Request) -> Dict[str, Any]:
     await request.app.state.teleop.clear_estop()
     request.app.state.engine.clear_estop()
     return {"ok": True, "exploration_halted": request.app.state.node.exploration_halted}
@@ -538,7 +536,7 @@ async def clear_estop(request: Request) -> dict[str, Any]:
 # Simulation / exploration
 # ----------------------------------------------------------------------
 @router.get("/sim/status")
-async def sim_status(request: Request) -> dict[str, Any]:
+async def sim_status(request: Request) -> Dict[str, Any]:
     proc = request.app.state.proc
     return {
         "sim": proc.sim_status(),
@@ -547,7 +545,7 @@ async def sim_status(request: Request) -> dict[str, Any]:
 
 
 @router.post("/sim/start", dependencies=[Depends(require_operator)])
-async def sim_start(request: Request, body: SimStartBody) -> dict[str, Any]:
+async def sim_start(request: Request, body: SimStartBody) -> Dict[str, Any]:
     proc = request.app.state.proc
     if not request.app.state.settings.manage_sim:
         raise HTTPException(status_code=409, detail="控制台未启用仿真管理")
@@ -559,7 +557,7 @@ async def sim_start(request: Request, body: SimStartBody) -> dict[str, Any]:
 
 
 @router.post("/sim/stop", dependencies=[Depends(require_operator)])
-async def sim_stop(request: Request) -> dict[str, Any]:
+async def sim_stop(request: Request) -> Dict[str, Any]:
     if not request.app.state.settings.manage_sim:
         raise HTTPException(status_code=409, detail="控制台未启用仿真管理")
     result = request.app.state.proc.stop_sim()
@@ -570,7 +568,7 @@ async def sim_stop(request: Request) -> dict[str, Any]:
 
 
 @router.get("/sim/worlds")
-async def sim_worlds(request: Request) -> dict[str, Any]:
+async def sim_worlds(request: Request) -> Dict[str, Any]:
     meta = request.app.state.proc.sim_meta() or {}
     return {
         "worlds": [dict(world) for world in WORLDS],
@@ -580,13 +578,13 @@ async def sim_worlds(request: Request) -> dict[str, Any]:
 
 
 @router.post("/sim/restart", dependencies=[Depends(require_operator)])
-async def sim_restart(request: Request, body: SimRestartBody) -> dict[str, Any]:
+async def sim_restart(request: Request, body: SimRestartBody) -> Dict[str, Any]:
     if not request.app.state.settings.manage_sim:
         raise HTTPException(status_code=409, detail="控制台未启用仿真管理")
     proc = request.app.state.proc
     # Stopping the launch script can take up to 25 s; keep the event loop free
     # so the map / video streams to other viewers do not stall meanwhile.
-    result = await asyncio.to_thread(
+    result = await run_blocking(
         proc.restart_sim, body.world, body.mode, body.headless, body.clean
     )
     # The preview camera model lives inside the old world; it is gone now.
@@ -597,7 +595,7 @@ async def sim_restart(request: Request, body: SimRestartBody) -> dict[str, Any]:
 
 
 @router.post("/exploration/start", dependencies=[Depends(require_operator)])
-async def exploration_start(request: Request) -> dict[str, Any]:
+async def exploration_start(request: Request) -> Dict[str, Any]:
     node = request.app.state.node
     if request.app.state.teleop.estopped:
         raise HTTPException(status_code=409, detail="急停未解除，无法启动自主勘探")
@@ -623,7 +621,7 @@ async def exploration_start(request: Request) -> dict[str, Any]:
 
 
 @router.post("/exploration/stop", dependencies=[Depends(require_operator)])
-async def exploration_stop(request: Request) -> dict[str, Any]:
+async def exploration_stop(request: Request) -> Dict[str, Any]:
     return request.app.state.proc.stop_exploration()
 
 
@@ -650,19 +648,19 @@ async def cloud_bin(request: Request) -> Response:
 # Gazebo world preview
 # ----------------------------------------------------------------------
 @router.get("/debug/requests")
-async def debug_requests(request: Request) -> dict[str, Any]:
+async def debug_requests(request: Request) -> Dict[str, Any]:
     """Last mutating/API calls, so a "the button does nothing" report can be
     checked from the server side: no entry means the click never reached us."""
     return {"requests": list(request.app.state.recent_requests)}
 
 
 @router.get("/telemetry")
-async def telemetry(request: Request) -> dict[str, Any]:
+async def telemetry(request: Request) -> Dict[str, Any]:
     return request.app.state.telemetry.snapshot()
 
 
 @router.get("/world/preview/status")
-async def world_preview_status(request: Request) -> dict[str, Any]:
+async def world_preview_status(request: Request) -> Dict[str, Any]:
     return {
         **request.app.state.world_preview.status(),
         "frames": request.app.state.world_hub.stats(),
@@ -670,9 +668,9 @@ async def world_preview_status(request: Request) -> dict[str, Any]:
 
 
 @router.post("/world/preview/start", dependencies=[Depends(require_operator)])
-async def world_preview_start(request: Request, body: WorldViewBody) -> dict[str, Any]:
+async def world_preview_start(request: Request, body: WorldViewBody) -> Dict[str, Any]:
     try:
-        return await asyncio.to_thread(
+        return await run_blocking(
             request.app.state.world_preview.start,
             yaw=body.yaw,
             pitch=body.pitch,
@@ -684,9 +682,9 @@ async def world_preview_start(request: Request, body: WorldViewBody) -> dict[str
 
 
 @router.post("/world/preview/view", dependencies=[Depends(require_operator)])
-async def world_preview_view(request: Request, body: WorldViewBody) -> dict[str, Any]:
+async def world_preview_view(request: Request, body: WorldViewBody) -> Dict[str, Any]:
     # One gz service round-trip per call (~80 ms), so the UI throttles drags.
-    return await asyncio.to_thread(
+    return await run_blocking(
         request.app.state.world_preview.set_view,
         yaw=body.yaw,
         pitch=body.pitch,
@@ -696,8 +694,8 @@ async def world_preview_view(request: Request, body: WorldViewBody) -> dict[str,
 
 
 @router.post("/world/preview/stop", dependencies=[Depends(require_operator)])
-async def world_preview_stop(request: Request) -> dict[str, Any]:
-    return await asyncio.to_thread(request.app.state.world_preview.stop)
+async def world_preview_stop(request: Request) -> Dict[str, Any]:
+    return await run_blocking(request.app.state.world_preview.stop)
 
 
 @router.get("/world/preview.mjpeg")
@@ -777,7 +775,7 @@ async def push_detections(request: Request, body: DetectionBody):
 
 
 @router.get("/detections")
-async def get_detections(request: Request) -> dict[str, Any]:
+async def get_detections(request: Request) -> Dict[str, Any]:
     now = time.time()
     return {
         ns: payload

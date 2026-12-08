@@ -15,29 +15,6 @@
     </physics>
 
     <!-- 仿真引擎核心插件 (与 gz-sim / Nav2 完美兼容) -->
-    <plugin
-      filename="gz-sim-physics-system"
-      name="gz::sim::systems::Physics">
-    </plugin>
-    <plugin
-      filename="gz-sim-user-commands-system"
-      name="gz::sim::systems::UserCommands">
-    </plugin>
-    <xacro:unless value="$(arg headless)">
-      <plugin
-        filename="gz-sim-scene-broadcaster-system"
-        name="gz::sim::systems::SceneBroadcaster">
-      </plugin>
-    </xacro:unless>
-    <plugin
-      filename="gz-sim-sensors-system"
-      name="gz::sim::systems::Sensors">
-      <render_engine>ogre2</render_engine>
-    </plugin>
-    <plugin
-      filename="gz-sim-imu-system"
-      name="gz::sim::systems::Imu">
-    </plugin>
 
     <!-- 暖色调室内顶部漫反射照明 (营造温馨家庭氛围) -->
     <light name="house_ceiling_light" type="directional">
@@ -203,25 +180,25 @@
 
     <!-- [客厅 (西北区域)] -->
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Table</uri>
+      <uri>model://Table</uri>
       <name>living_room_table</name>
       <pose>-2.6 2.4 0 0 0 0</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Chair</uri>
+      <uri>model://Chair</uri>
       <name>living_chair_1</name>
       <pose>-2.6 1.4 0 0 0 1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Chair</uri>
+      <uri>model://Chair</uri>
       <name>living_chair_2</name>
       <pose>-3.6 2.4 0 0 0 0</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/WhiteCabinet</uri>
+      <uri>model://WhiteCabinet</uri>
       <name>tv_stand_cabinet</name>
       <pose>-4.8 2.4 0 0 0 1.57</pose>
       <static>true</static>
@@ -229,25 +206,25 @@
 
     <!-- [主卧室 (东北区域)] -->
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/CGMClassic</uri>
+      <uri>model://CGMClassic</uri>
       <name>bedroom_bed</name>
       <pose>3.2 2.6 0 0 0 1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/WhiteCabinet</uri>
+      <uri>model://WhiteCabinet</uri>
       <name>bedroom_nightstand</name>
       <pose>4.6 2.6 0 0 0 1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/MetalCabinet</uri>
+      <uri>model://MetalCabinet</uri>
       <name>bedroom_wardrobe</name>
       <pose>1.5 3.8 0 0 0 0</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/foldable_chair</uri>
+      <uri>model://foldable_chair</uri>
       <name>bedroom_relax_chair</name>
       <pose>4.2 1.0 0 0 0 -1.57</pose>
       <static>true</static>
@@ -255,25 +232,25 @@
 
     <!-- [书房 / 独立办公区 (东南区域)] -->
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Desk</uri>
+      <uri>model://Desk</uri>
       <name>study_desk</name>
       <pose>2.8 -2.4 0 0 0 0</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/OfficeChairGrey</uri>
+      <uri>model://OfficeChairGrey</uri>
       <name>study_office_chair</name>
       <pose>2.8 -3.1 0 0 0 1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/SquareShelf</uri>
+      <uri>model://SquareShelf</uri>
       <name>study_bookshelf_1</name>
       <pose>4.8 -2.0 0 0 0 1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/SquareShelf</uri>
+      <uri>model://SquareShelf</uri>
       <name>study_bookshelf_2</name>
       <pose>4.8 -3.2 0 0 0 1.57</pose>
       <static>true</static>
@@ -281,25 +258,25 @@
 
     <!-- [餐厅与厨房过渡区 (西南区域)] -->
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Table</uri>
+      <uri>model://Table</uri>
       <name>dining_table</name>
       <pose>-2.8 -2.5 0 0 0 1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Chair</uri>
+      <uri>model://Chair</uri>
       <name>dining_chair_1</name>
       <pose>-2.0 -2.5 0 0 0 -3.14</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Chair</uri>
+      <uri>model://Chair</uri>
       <name>dining_chair_2</name>
       <pose>-3.6 -2.5 0 0 0 0</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/WhiteCabinet</uri>
+      <uri>model://WhiteCabinet</uri>
       <name>sideboard_cabinet</name>
       <pose>-4.8 -2.5 0 0 0 1.57</pose>
       <static>true</static>

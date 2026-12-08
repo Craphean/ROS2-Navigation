@@ -115,7 +115,7 @@ WORLD_SPECS: Dict[str, WorldSpec] = {
     ),
     "warehouse": WorldSpec(
         name="warehouse",
-        rel_world_path="pkg:nav2_minimal_tb4_sim/worlds/warehouse.sdf",
+        rel_world_path="worlds/warehouse.world",
         gt_seed_xy=(2.0, -19.65),
         default_spawns=(
             SpawnPose(2.00, -19.65, 1.57, "SOUTH_DOCK_1"),
@@ -210,7 +210,7 @@ for _name, _spec in WORLD_SPECS.items():
 
 
 def find_repo_root(start: Optional[Path] = None) -> Path:
-    """Locate repository root containing config/ and worlds/ (works under --symlink-install or install/)."""
+    """Locate repository root containing config/ and worlds/ (works from the source checkout)."""
     candidates: List[Path] = []
     if start is not None:
         candidates.append(Path(start).resolve())
@@ -235,32 +235,14 @@ def resolve_world_file(world: str, repo_root: Optional[Path] = None) -> Path:
     canon = canonical_world_name(world)
     if canon in WORLD_SPECS:
         rel = WORLD_SPECS[canon].rel_world_path
-        if rel.startswith("pkg:"):
-            pkg_and_rel = rel[len("pkg:") :]
-            pkg_name, sub = pkg_and_rel.split("/", 1)
-            try:
-                from ament_index_python.packages import get_package_share_directory
-
-                return Path(get_package_share_directory(pkg_name)) / sub
-            except Exception:
-                return Path("/opt/ros/lyrical/share") / pkg_name / sub
         return root / rel
 
     if canon in ("sandbox", "tb3_sandbox"):
-        try:
-            from ament_index_python.packages import get_package_share_directory
-
-            return Path(get_package_share_directory("nav2_minimal_tb3_sim")) / "worlds" / "tb3_sandbox.sdf.xacro"
-        except Exception:
-            return Path("/opt/ros/lyrical/share/nav2_minimal_tb3_sim/worlds/tb3_sandbox.sdf.xacro")
-
+        return root / "worlds" / "sandbox.world"
     if canon in ("empty", "tb3_empty", "tb3_empty_world"):
-        try:
-            from ament_index_python.packages import get_package_share_directory
-
-            return Path(get_package_share_directory("nav2_minimal_tb3_sim")) / "worlds" / "tb3_empty_world.sdf.xacro"
-        except Exception:
-            return Path("/opt/ros/lyrical/share/nav2_minimal_tb3_sim/worlds/tb3_empty_world.sdf.xacro")
+        return root / "worlds" / "empty.world"
+    if canon == "depot":
+        return root / "worlds" / "depot.world"
 
     p = Path(world)
     return p if p.is_absolute() else (root / p)

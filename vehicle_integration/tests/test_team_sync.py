@@ -58,5 +58,5 @@ class ClockAndFeedback(unittest.TestCase):
         self.sync.observe('robot2/scan', 150., 100.)
         self.sync.observe('robot1/scan', math.nan, 100.)
         self.assertEqual(self.sync.samples['robot2/scan'], 100.)
-        self.assertIn('robot2/Nav2', self.sync.check(100., self.ok, {'robot1': True}))
+        self.assertIn('robot2/move_base', self.sync.check(100., self.ok, {'robot1': True}))
         self.assertIn('robot1/TF', self.sync.check(100., {'robot2': True}, self.ok))

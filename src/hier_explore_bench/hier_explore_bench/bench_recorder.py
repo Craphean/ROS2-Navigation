@@ -170,26 +170,18 @@ def run_ros_recorder(
     stop_on_converged: bool = True,
     collision_dist_m: float = 0.34,
 ) -> None:
-    """Spin an rclpy recorder node until convergence or max_sim_sec."""
-    import rclpy
+    """Run a rospy recorder node until convergence or max_sim_sec."""
+    import rospy
     from nav_msgs.msg import OccupancyGrid, Odometry
-    from rclpy.node import Node
-    from rclpy.parameter import Parameter
-    from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-    from rclpy.time import Time
     from sensor_msgs.msg import PointCloud2
-    from sensor_msgs_py import point_cloud2
+    from sensor_msgs import point_cloud2
     from std_msgs.msg import Bool, Float64, String
     import tf2_ros
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    class BenchRecorderNode(Node):
+    class BenchRecorderNode:
         def __init__(self) -> None:
-            super().__init__(
-                "bench_recorder",
-                parameter_overrides=[Parameter("use_sim_time", value=True)],
-            )
             self.robots = robots
             self.t0_sim: Optional[float] = None
             self.wall_start = time.monotonic()
@@ -226,32 +218,8 @@ def run_ros_recorder(
             self._in_collision = False
 
             self.tf_buffer = tf2_ros.Buffer()
-            self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+            self.tf_listener = tf2_ros.TransformListener(self.tf_buffer)
 
-            map_qos = QoSProfile(
-                history=HistoryPolicy.KEEP_LAST,
-                depth=1,
-                reliability=ReliabilityPolicy.RELIABLE,
-                durability=DurabilityPolicy.TRANSIENT_LOCAL,
-            )
-            cloud_qos = QoSProfile(
-                history=HistoryPolicy.KEEP_LAST,
-                depth=1,
-                reliability=ReliabilityPolicy.BEST_EFFORT,
-                durability=DurabilityPolicy.VOLATILE,
-            )
-            self.create_subscription(OccupancyGrid, "/map", self._on_map, map_qos)
-            self.create_subscription(PointCloud2, "/octomap_point_cloud_centers", self._on_octo, cloud_qos)
-            self.create_subscription(PointCloud2, "/points_merged", self._on_merged_cloud, cloud_qos)
-            self.create_subscription(Float64, "/exploration/cycle_time_ms", self._on_cycle_ms, 10)
-            self.create_subscription(Bool, "/exploration/converged", self._on_converged, 10)
-            self.create_subscription(
-                String, "/map_merge/alignment_diagnostics", self._on_align_diag, 10
-            )
-            for ns in robots:
-                self.create_subscription(
-                    Odometry, f"/{ns}/gt_pose", lambda m, r=ns: self._on_gt_pose(r, m), 10
-                )
 
             self.diag_file = (out_dir / "alignment_diagnostics.jsonl").open("w", encoding="utf-8")
             self.ts_file = (out_dir / "timeseries.csv").open("w", newline="", encoding="utf-8")
@@ -269,10 +237,19 @@ def run_ros_recorder(
                 ]
             )
             psutil.cpu_percent(interval=None)
-            self.create_timer(1.0, self._on_tick)
+            rospy.Subscriber("/map", OccupancyGrid, self._on_map, queue_size=1)
+            rospy.Subscriber("/octomap_point_cloud_centers", PointCloud2, self._on_octo, queue_size=1, buff_size=16 * 1024 * 1024)
+            rospy.Subscriber("/points_merged", PointCloud2, self._on_merged_cloud, queue_size=1, buff_size=16 * 1024 * 1024)
+            rospy.Subscriber("/exploration/cycle_time_ms", Float64, self._on_cycle_ms, queue_size=10)
+            rospy.Subscriber("/exploration/converged", Bool, self._on_converged, queue_size=10)
+            rospy.Subscriber("/map_merge/alignment_diagnostics", String, self._on_align_diag, queue_size=10)
+            for ns in robots:
+                rospy.Subscriber(f"/{ns}/gt_pose", Odometry, lambda m, r=ns: self._on_gt_pose(r, m), queue_size=10)
+
+            self.timer = rospy.Timer(rospy.Duration(1.0), lambda _event: (self._on_tick)())
 
         def _sim_sec(self) -> float:
-            return self.get_clock().now().nanoseconds / 1e9
+            return rospy.Time.now().to_nsec() / 1e9
 
         def _on_map(self, msg: OccupancyGrid) -> None:
             self.latest_map = msg
@@ -288,7 +265,7 @@ def run_ros_recorder(
         def _on_merged_cloud(self, msg: PointCloud2) -> None:
             self.comms_bytes += len(msg.data)
             try:
-                pts = point_cloud2.read_points_numpy(msg, field_names=("x", "y", "z"), skip_nans=True)
+                pts = list(point_cloud2.read_points(msg, field_names=("x", "y", "z"), skip_nans=True))
                 pts = voxel_downsample(np.asarray(pts, dtype=np.float32).reshape(-1, 3), voxel_size)
             except Exception:
                 return
@@ -350,7 +327,7 @@ def run_ros_recorder(
                 for ns in self.robots:
                     for frame in (f"{ns}/base_footprint", f"{ns}/base_link"):
                         try:
-                            t = self.tf_buffer.lookup_transform("world", frame, Time())
+                            t = self.tf_buffer.lookup_transform("world", frame, rospy.Time(0))
                             px, py = float(t.transform.translation.x), float(t.transform.translation.y)
                             if ns not in self.init_poses:
                                 self.init_poses[ns] = (px, py)
@@ -370,7 +347,7 @@ def run_ros_recorder(
             for ns in self.robots:
                 for frame in (f"{ns}/base_footprint", f"{ns}/base_link"):
                     try:
-                        t = self.tf_buffer.lookup_transform("world", frame, Time())
+                        t = self.tf_buffer.lookup_transform("world", frame, rospy.Time(0))
                         px, py = float(t.transform.translation.x), float(t.transform.translation.y)
                         self.est_trajs[ns].append([round(px, 4), round(py, 4), round(elapsed, 2)])
                         poses_now[ns] = (px, py)
@@ -495,24 +472,25 @@ def run_ros_recorder(
             }
             (out_dir / "resources.json").write_text(json.dumps(resources, indent=2), encoding="utf-8")
 
-    rclpy.init()
+    rospy.init_node("bench_recorder")
     node = BenchRecorderNode()
     try:
-        while rclpy.ok() and not node.done:
-            rclpy.spin_once(node, timeout_sec=0.2)
+        while not rospy.is_shutdown() and not node.done:
+            time.sleep(0.2)
             if node.t0_sim is None and (time.monotonic() - node.wall_start) > 180.0:
                 break
     except KeyboardInterrupt:
         pass
     finally:
+        node.timer.shutdown()
+        node.timer.join()
         node.finalize()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        if not rospy.is_shutdown():
+            rospy.signal_shutdown("complete")
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Record ROS 2 exploration benchmark telemetry.")
+    ap = argparse.ArgumentParser(description="Record ROS Noetic exploration benchmark telemetry.")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--robots", nargs="+", default=["robot1", "robot2"])
     ap.add_argument("--max-sim-sec", type=float, default=300.0)

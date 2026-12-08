@@ -1,13 +1,4 @@
-"""Supervise the Gazebo simulation and the exploration coordinator.
-
-The console must be able to start/stop the simulation without killing itself:
-
-* every child is started in its own session (``start_new_session``) and stopped
-  with ``killpg``, because the launch script itself spawns ``setsid`` children;
-* ``kill_nav2_sim.sh`` is never invoked directly - it deletes ``/dev/shm``
-  segments that the console's own DDS node is using.  Children get
-  ``SKIP_DDS_SHM_CLEAN=1`` so their cleanup trap leaves shm alone.
-"""
+"""Own the subprocess groups started by the simulation and exploration controls."""
 
 from __future__ import annotations
 
@@ -15,7 +6,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -56,7 +46,7 @@ class ProcSupervisor:
             cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
         except OSError:
             return
-        if b"tb3_multi_explore_slam.sh" not in cmd:
+        if b"hier_explore_bringup.simulation" not in cmd:
             return
         self._sim_pid = pid
         self._sim_pgid = pgid
@@ -101,12 +91,6 @@ class ProcSupervisor:
     # ------------------------------------------------------------------
     def _base_env(self) -> dict[str, str]:
         env = dict(os.environ)
-        env.setdefault("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp")
-        env.setdefault(
-            "CYCLONEDDS_URI",
-            f"file://{self.settings.root / 'config' / 'cyclonedds.xml'}",
-        )
-        env["SKIP_DDS_SHM_CLEAN"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         return env
 
@@ -194,8 +178,10 @@ class ProcSupervisor:
         (node.reset_session); this only owns processes and /dev/shm.
         """
         with self._lock:
+            self._stop_process(self._coord)
+            self._coord = None
             self._stop_sim()
-            cleaned = self._clean_runtime() if clean else []
+            cleaned = []
             return {**self._start_locked(world, mode, headless), "cleaned": cleaned}
 
     def _start_locked(
@@ -209,7 +195,8 @@ class ProcSupervisor:
             "EXPLORATION_MODE": mode or self.settings.default_mode,
             "HEADLESS": "True" if headless else "False",
             "USE_RVIZ": "False",
-            "DASHBOARD": "False",
+            "SIM_META_PATH": str(self.settings.sim_meta_path),
+            "NUM_ROBOTS": str(len(self.settings.robots)),
         }
         self._sim = self._spawn("sim", ["bash", str(script)], env)
         self._sim_pid = self._sim.pid
@@ -218,53 +205,6 @@ class ProcSupervisor:
         return {"ok": True, **self.sim_status()}
 
     # ------------------------------------------------------------------
-    _SHM_PATTERNS = (
-        "cyclonedds*",
-        "fastrtps_*",
-        "fastdds*",
-        "sem.fastdds*",
-        "sem.fastrtps*",
-    )
-
-    def _clean_runtime(self) -> list[str]:
-        """Delete DDS segments and node logs left behind by the stopped run.
-
-        A sim that exits cleanly removes its own segments, but anything that
-        had to be SIGKILLed leaves /dev/shm files behind and the next run may
-        attach to them and then block.  Segments a live process still maps -
-        the console's own rclpy node above all - are kept: unlinking those
-        would give the sim a private shm namespace and the console would stop
-        receiving anything.
-        """
-        removed: list[str] = []
-        for path in sorted(Path("/dev/shm").glob("*")):
-            if not any(path.match(pattern) for pattern in self._SHM_PATTERNS):
-                continue
-            if self._shm_in_use(path):
-                continue
-            try:
-                path.unlink()
-                removed.append(str(path))
-            except OSError:
-                continue
-        for path in Path("/tmp").glob("tb3_multi_*.log"):
-            try:
-                path.unlink()
-                removed.append(str(path))
-            except OSError:
-                continue
-        return removed
-
-    @staticmethod
-    def _shm_in_use(path: Path) -> bool:
-        try:
-            completed = subprocess.run(
-                ["fuser", str(path)], capture_output=True, timeout=5
-            )
-        except (OSError, subprocess.SubprocessError):
-            return True
-        return completed.returncode == 0
-
     def stop_sim(self) -> dict[str, Any]:
         with self._lock:
             self._stop_sim()
@@ -289,23 +229,20 @@ class ProcSupervisor:
             meta = self._read_sim_meta()
             if meta is None:
                 return {"ok": False, "message": "缺少 sim_meta.json，请先启动仿真"}
-            r1 = meta.get("robot1", [0, 0, 0])
-            r2 = meta.get("robot2", [0, 0, 0])
-            argv = [
-                sys.executable,
-                str(self.settings.root / "scripts" / "multi_robot_coordinator.py"),
-                "--ros-args",
-                "--params-file",
-                str(self.settings.root / "config" / "coordinator_params.yaml"),
-                "-p",
-                "use_sim_time:=true",
-                "-p",
-                "robot_namespaces:=['robot1', 'robot2']",
-                "-p",
-                f"robot1_init_pose:=[{r1[0]}, {r1[1]}, {r1[2]}]",
-                "-p",
-                f"robot2_init_pose:=[{r2[0]}, {r2[1]}, {r2[2]}]",
-            ]
+            launch_file = self.run_dir / "coordinator.launch"
+            from xml.etree.ElementTree import Element, SubElement, ElementTree
+            import yaml
+
+            root = Element("launch")
+            coordinator = SubElement(root, "node", pkg="hier_explore_core", type="coordinator_node",
+                                     name="multi_robot_coordinator", output="screen")
+            params = yaml.safe_load((self.settings.root / "config/coordinator_params.yaml").read_text())
+            params["robot_namespaces"] = list(self.settings.robots)
+            for ns in self.settings.robots:
+                params[ns + "_init_pose"] = meta.get(ns, [0, 0, 0])
+            SubElement(coordinator, "rosparam").text = yaml.safe_dump(params)
+            ElementTree(root).write(str(launch_file), encoding="utf-8")
+            argv = ["roslaunch", str(launch_file)]
             self._coord = self._spawn("coordinator", argv, {})
             self._coord_started_at = time.time()
             return {"ok": True, **self.exploration_status()}

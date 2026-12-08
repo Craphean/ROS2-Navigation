@@ -32,7 +32,7 @@ class FrameHub:
         self._min_dt = 1.0 / max_fps if max_fps and max_fps > 0 else 0.0
         self._loop: asyncio.AbstractEventLoop | None = None
         self._event: asyncio.Event | None = None
-        # Encodes can be triggered from the rclpy thread (streaming clients)
+        # Encodes can be triggered from rospy callbacks (streaming clients)
         # and from the event loop (snapshot.jpg polls), so guard the frame and
         # the encoded result.
         self._lock = threading.Lock()
@@ -50,7 +50,7 @@ class FrameHub:
         self._event = asyncio.Event()
 
     # ------------------------------------------------------------------
-    # Called from the rclpy executor thread
+    # Called from rospy callbacks
     # ------------------------------------------------------------------
     def on_image(self, msg: Any) -> None:
         frame = _decode_image(msg)

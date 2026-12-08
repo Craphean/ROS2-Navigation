@@ -3,8 +3,8 @@
 
 Fetches ``autonomous_exploration_environments.zip`` from the official CMU
 Autonomous Exploration Development Environment mirror and extracts the
-``indoor`` and ``tunnel`` meshes into ``~/.gz/models/cmu_indoor`` and
-``~/.gz/models/cmu_tunnel`` so ``worlds/cmu_indoor.sdf.xacro`` and
+``indoor`` and ``tunnel`` meshes into ``~/.gazebo/models/cmu_indoor`` and
+``~/.gazebo/models/cmu_tunnel`` so ``worlds/cmu_indoor.sdf.xacro`` and
 ``worlds/cmu_tunnel.sdf.xacro`` resolve ``model://cmu_indoor/...`` and
 ``model://cmu_tunnel/...`` offline.
 """
@@ -49,8 +49,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Fetch & install CMU indoor/tunnel meshes.")
     ap.add_argument(
         "--models-dir",
-        default=str(Path.home() / ".gz" / "models"),
-        help="Destination Gazebo models directory (default: ~/.gz/models)",
+        default=str(Path.home() / ".gazebo" / "models"),
+        help="Destination Gazebo models directory (default: ~/.gazebo/models)",
     )
     ap.add_argument(
         "--zip-path",

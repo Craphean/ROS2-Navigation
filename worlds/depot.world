@@ -1,0 +1,281 @@
+<?xml version='1.0' encoding='utf-8'?>
+<sdf version="1.6">
+  <world name="depot">
+    <light name="sun" type="directional">
+      <direction>-.3 .1 -1</direction>
+      <diffuse>.9 .9 .85 1</diffuse>
+      <specular>.2 .2 .2 1</specular>
+    </light>
+    <model name="floorplan">
+      <static>true</static>
+      <link name="layout">
+        <collision name="floor_collision">
+          <pose>0 0 -0.05 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>240 240 0.1</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="floor_visual">
+          <pose>0 0 -0.05 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>240 240 0.1</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.35 .35 .35 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_0_collision">
+          <pose>0 -12.0 1.4 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>23 0.24 2.8</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_0_visual">
+          <pose>0 -12.0 1.4 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>23 0.24 2.8</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_1_collision">
+          <pose>0 12.0 1.4 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>23 0.24 2.8</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_1_visual">
+          <pose>0 12.0 1.4 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>23 0.24 2.8</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_2_collision">
+          <pose>-11.5 0 1.4 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.24 24 2.8</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_2_visual">
+          <pose>-11.5 0 1.4 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.24 24 2.8</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_3_collision">
+          <pose>11.5 0 1.4 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.24 24 2.8</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_3_visual">
+          <pose>11.5 0 1.4 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.24 24 2.8</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_4_collision">
+          <pose>-6 -6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_4_visual">
+          <pose>-6 -6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_5_collision">
+          <pose>-6 0 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_5_visual">
+          <pose>-6 0 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_6_collision">
+          <pose>-6 6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_6_visual">
+          <pose>-6 6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_7_collision">
+          <pose>1 -6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_7_visual">
+          <pose>1 -6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_8_collision">
+          <pose>1 0 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_8_visual">
+          <pose>1 0 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_9_collision">
+          <pose>1 6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_9_visual">
+          <pose>1 6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_10_collision">
+          <pose>7 -6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_10_visual">
+          <pose>7 -6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_11_collision">
+          <pose>7 0 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_11_visual">
+          <pose>7 0 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+        <collision name="obstacle_12_collision">
+          <pose>7 6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="obstacle_12_visual">
+          <pose>7 6 0.85 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>2.6 1.6 1.7</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>.45 .47 .5 1</ambient>
+          </material>
+        </visual>
+      </link>
+    </model>
+  </world>
+</sdf>

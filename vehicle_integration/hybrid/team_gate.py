@@ -1,45 +1,46 @@
 #!/usr/bin/env python3
-"""Keep both final Nav2 command channels tied to synchronized live feedback."""
+"""Keep both move_base command channels tied to synchronized live feedback."""
+import copy
 import json
+import math
+import threading
+
+import numpy as np
 from pathlib import Path
 import signal
 import subprocess
 import sys
 import time
 
-import rclpy
-from geometry_msgs.msg import TwistStamped
-from nav2_msgs.action import NavigateThroughPoses, NavigateToPose
+import rospy
+from geometry_msgs.msg import Twist, TwistStamped
+from hier_explore_core.navigation import MoveBaseClient
 from nav_msgs.msg import OccupancyGrid, Odometry
-from rclpy.action import ActionClient
-from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from rclpy.time import Time
 from sensor_msgs.msg import LaserScan, PointCloud2
 from std_msgs.msg import Header, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from team_sync import ROBOTS, TeamSync
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ros1_ws/src/cav_control/scripts'))
 from team_interlock import TeamInterlock
 
 
 def stamp_s(msg):
-    return msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+    return msg.header.stamp.secs + msg.header.stamp.nsecs * 1e-9
 
 
-class TeamGate(Node):
+class TeamGate:
     def __init__(self):
-        super().__init__('team_gate')
-        if self.get_parameter('use_sim_time').value:
+        if rospy.get_param('/use_sim_time', False):
             raise ValueError('Both robots must use the live wall clock')
-        self.course = Path(self.declare_parameter('course', '').value)
-        self.scene = json.loads(Path(self.declare_parameter('scene', '').value).read_text())
-        self.explore = self.declare_parameter('explore', True).value
-        self.sync = TeamSync(self.declare_parameter('use_3d_gain', False).value,
-                             self.declare_parameter('require_cav', False).value)
+        self.course = Path(rospy.get_param('~course', ''))
+        self.scene = json.loads(Path(rospy.get_param('~scene', '')).read_text())
+        self.explore = rospy.get_param('~explore', True)
+        self.sync = TeamSync(rospy.get_param('~use_3d_gain', False),
+                             rospy.get_param('~require_cav', False))
         if self.sync.require_cav:
-            self.create_subscription(Header, '/robot1/cav/state_feedback', self.cav_state, 1)
+            rospy.Subscriber('/robot1/cav/state_feedback', Header, self.cav_state, queue_size=1)
         self.interlock = TeamInterlock.for_autodrive('navigation-ready')
         self.proc = None
         self.ever_ready = False
@@ -49,100 +50,132 @@ class TeamGate(Node):
         self.last_status = 0.
         self.outputs, self.actions = {}, {}
         self.shared_maps = {}
+        self.scan_clearance = {}
+        self.lock = threading.RLock()
+        self.approach = float(rospy.get_param('~approach_clearance', .45))
+        self.subscribers = []
+        self.nav_maps = {}
         self.buffer = Buffer()
-        self.listener = TransformListener(self.buffer, self)
-        latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
-                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.listener = TransformListener(self.buffer)
+
         self.site = None
         self.site_policy = None
-        expectation = self.declare_parameter('site_masks', '').value
+        expectation = rospy.get_param('~site_masks', '')
         if expectation:
-            from nav2_msgs.msg import CostmapFilterInfo
             from site_keepout import MaskReadiness
             contract = json.loads(Path(expectation).read_text())
             self.site_policy = contract['policy']
             self.site = MaskReadiness(contract['masks'], self.scene)
             for robot in ROBOTS:
-                self.create_subscription(OccupancyGrid, f'/{robot}/keepout_filter_mask',
-                                         lambda m, r=robot: self.site.mask(r,m), latched)
-                self.create_subscription(CostmapFilterInfo, f'/{robot}/keepout_costmap_filter_info',
-                                         lambda m, r=robot: self.site.info(r,m), latched)
-            self.create_timer(.5, lambda: self.site.check_connections(self))
-        self.status = self.create_publisher(String, '/team/status', latched)
-        self.create_subscription(OccupancyGrid, '/map', lambda m: self.map_seen('world', m), latched)
+                self.nav_maps[robot] = rospy.Publisher(
+                    f'/{robot}/navigation_map', OccupancyGrid, queue_size=1, latch=True)
+                self.subscribers.append(rospy.Subscriber(
+                    f'/{robot}/keepout_filter_mask', OccupancyGrid,
+                    lambda msg, r=robot: self.site.mask(r, msg), queue_size=1))
+        self.status = rospy.Publisher('/team/status', String, queue_size=1, latch=True)
+        rospy.Subscriber('/map', OccupancyGrid, lambda m: self.map_seen('world', m), queue_size=1)
         for robot in ROBOTS:
-            self.create_subscription(OccupancyGrid, f'/{robot}/map',
-                                     lambda m, r=robot: self.map_seen(r, m), latched)
-            self.create_subscription(OccupancyGrid, f'/{robot}/shared_map',
-                                     lambda m, r=robot: self.shared_map(r, m), latched)
+            rospy.Subscriber(f'/{robot}/map', OccupancyGrid, lambda m, r=robot: self.map_seen(r, m), queue_size=1)
+            rospy.Subscriber(f'/{robot}/shared_map', OccupancyGrid, lambda m, r=robot: self.shared_map(r, m), queue_size=1)
             for key, typ in [('odom', Odometry), ('scan', LaserScan)] + (
                     [('points', PointCloud2)] if self.sync.use_cloud else []):
                 name = robot + '/' + key
-                self.create_subscription(typ, '/' + name,
-                                         lambda m, n=name: self.seen(n, m), qos_profile_sensor_data)
-            self.outputs[robot] = self.create_publisher(TwistStamped, f'/{robot}/cav/cmd_vel', 1)
-            self.create_subscription(TwistStamped, f'/{robot}/cav/nav_cmd_vel',
-                                     lambda m, r=robot: self.forward(r, m), 1)
-            self.actions[robot] = (ActionClient(self, NavigateToPose, f'/{robot}/navigate_to_pose'),
-                                   ActionClient(self, NavigateThroughPoses, f'/{robot}/navigate_through_poses'))
+                rospy.Subscriber('/' + name, typ, lambda m, n=name: self.seen(n, m), queue_size=1)
+            self.outputs[robot] = rospy.Publisher(f'/{robot}/cav/cmd_vel', TwistStamped, queue_size=1)
+            rospy.Subscriber(f'/{robot}/cav/nav_cmd_vel', Twist, lambda m, r=robot: self.forward(r, m), queue_size=1)
+            self.actions[robot] = MoveBaseClient(f'/{robot}/move_base')
         if self.sync.use_cloud:
-            self.create_subscription(PointCloud2, '/octomap_point_cloud_centers',
-                                     lambda m: self.seen('octomap', m), qos_profile_sensor_data)
-        self.create_timer(.05, self.tick)
+            rospy.Subscriber('/octomap_point_cloud_centers', PointCloud2, lambda m: self.seen('octomap', m), queue_size=1, buff_size=16 * 1024 * 1024)
+        self.timer = rospy.Timer(rospy.Duration(.05), lambda _event: self.tick())
 
     def now_s(self):
-        return self.get_clock().now().nanoseconds * 1e-9
+        return rospy.Time.now().to_nsec() * 1e-9
 
     def cav_state(self, msg):
-        self.sync.observe('cav_state', msg.stamp.sec + msg.stamp.nanosec * 1e-9, self.now_s())
+        self.sync.observe('cav_state', msg.stamp.secs + msg.stamp.nsecs * 1e-9, self.now_s())
 
     def seen(self, name, msg):
         if isinstance(msg, Odometry):
             p = msg.pose.pose.position
             self.sync.odometry(name.split('/')[0], stamp_s(msg), self.now_s(), p.x, p.y)
             return
-        if isinstance(msg, LaserScan) and not msg.ranges:
-            return
+        if isinstance(msg, LaserScan):
+            if not msg.ranges:
+                return
+            values = (r for i, r in enumerate(msg.ranges)
+                      if abs(msg.angle_min + i * msg.angle_increment) <= .42 and math.isfinite(r)
+                      and msg.range_min <= r <= msg.range_max)
+            self.scan_clearance[name.split('/')[0]] = min(values, default=math.inf)
         if isinstance(msg, PointCloud2) and not (msg.width and msg.height):
             return
         self.sync.observe(name, stamp_s(msg), self.now_s())
 
     def map_seen(self, robot, msg):
         if msg.info.width and msg.info.height and msg.data and msg.header.frame_id.strip('/') == (
-                'world' if robot == 'world' else 'map'):
+                'world' if robot == 'world' else robot + '/map'):
             self.sync.observe_map(robot, stamp_s(msg), self.now_s())
 
     def shared_map(self, robot, msg):
-        if msg.header.frame_id == 'map' and msg.info.width and msg.info.height and msg.data:
-            self.shared_maps[robot] = stamp_s(msg)
+        if msg.header.frame_id != robot + '/map' or not (msg.info.width and msg.info.height and msg.data):
+            return
+        if self.site:
+            mask = self.site.maps.get(robot)
+            if mask is None:
+                return
+            expected = self.site.expected[robot]
+            res = float(msg.info.resolution)
+            h, w = msg.info.height, msg.info.width
+            if not res > 0 or h * w > 16_000_000:
+                return
+            x0, y0 = msg.info.origin.position.x, msg.info.origin.position.y
+            u, v = expected['origin']
+            grid_x = np.floor((x0 + (np.arange(w) + .5) * res - u) / expected['resolution']).astype(int)
+            grid_y = np.floor((y0 + (np.arange(h) + .5) * res - v) / expected['resolution']).astype(int)
+            valid_x = (grid_x >= 0) & (grid_x < mask.shape[1])
+            valid_y = (grid_y >= 0) & (grid_y < mask.shape[0])
+            permitted = valid_y[:, None] & valid_x[None, :]
+            permitted &= mask[np.ix_(grid_y.clip(0, mask.shape[0] - 1), grid_x.clip(0, mask.shape[1] - 1))] == 0
+            output = copy.deepcopy(msg)
+            output.data = np.where(permitted, np.asarray(msg.data).reshape(h, w), 100).astype(np.int8).ravel().tolist()
+            self.nav_maps[robot].publish(output)
+        self.shared_maps[robot] = stamp_s(msg)
 
     def zero(self):
         cmd = TwistStamped()
-        cmd.header.stamp = self.get_clock().now().to_msg()
+        cmd.header.stamp = rospy.Time.now()
         cmd.header.frame_id = 'base_footprint'
         return cmd
 
-    def forward(self, robot, cmd):
-        if self.interlock and (self.proc is None or not self.interlock.peer_live()):
+    def forward(self, robot, velocity):
+        publisher = velocity._connection_header.get('callerid')
+        if publisher != f'/{robot}/move_base':
             self.outputs[robot].publish(self.zero())
             return
-        self.outputs[robot].publish(cmd if self.sync.allow_command(stamp_s(cmd), self.now_s())
-                                    and self.failure is None else self.zero())
+        cmd = self.zero()
+        with self.lock:
+            armed = not self.interlock or (self.proc is not None and self.interlock.peer_live())
+            limit = self.scan_clearance.get(robot, 0.)
+            if (armed and self.failure is None and self.sync.allow_command(stamp_s(cmd), self.now_s())
+                    and (velocity.linear.x <= 0. or limit >= self.approach)):
+                cmd.twist = velocity
+            self.outputs[robot].publish(cmd)
 
     def start_coordinator(self):
-        from ament_index_python.packages import get_package_prefix
-        entry = Path(get_package_prefix('hier_explore_core')) / 'lib/hier_explore_core/coordinator_node'
-        args = [str(entry),
-                '--ros-args', '--params-file', str(self.course/'config/coordinator_params.yaml'),
-                '-p', 'use_sim_time:=false', '-p', "robot_namespaces:=['robot1','robot2']",
-                '-p', 'backup_recovery_enable:=false',
-                '-p', 'use_3d_gain:=' + str(self.sync.use_cloud).lower()]
-        if not self.sync.use_cloud:
-            args.extend(['-p', 'convergence_require_3d:=false'])
+        from xml.etree.ElementTree import Element, SubElement, ElementTree
+        import yaml
+
+        root = Element('launch')
+        entry = SubElement(root, 'node', pkg='hier_explore_core', type='coordinator_node',
+                           name='multi_robot_coordinator', output='screen')
+        params = yaml.safe_load((self.course / 'config/coordinator_params.yaml').read_text())
+        params.update(robot_namespaces=list(ROBOTS), use_3d_gain=self.sync.use_cloud,
+                      convergence_require_3d=self.sync.use_cloud)
         for robot in ROBOTS:
-            pose = [float(v) for v in self.scene[robot]]
-            args.extend(['-p', f'{robot}_init_pose:=' + json.dumps(pose)])
-        self.proc = subprocess.Popen(args)
+            params[robot + '_init_pose'] = self.scene[robot]
+        SubElement(entry, 'rosparam').text = yaml.safe_dump(params)
+        staged = Path(rospy.get_param('~coordinator_launch'))
+        ElementTree(root).write(str(staged), encoding='utf-8')
+        self.proc = subprocess.Popen(['roslaunch', str(staged)], start_new_session=True)
 
     def tick(self):
         now = self.now_s()
@@ -152,16 +185,20 @@ class TeamGate(Node):
         site_missing = []
         for robot in ROBOTS:
             try:
-                tf = self.buffer.lookup_transform('world', robot + '/base_footprint', Time())
+                tf = self.buffer.lookup_transform('world', robot + '/base_footprint', rospy.Time(0))
                 frames[robot] = -0.1 <= now - stamp_s(tf) <= 1.
                 if self.site:
                     p = tf.transform.translation
-                    if not (self.site.info_ok[robot] and self.site.connections[robot]
-                            and self.site.position_ok(robot,(p.x,p.y))):
+                    if not (self.nav_maps[robot].get_num_connections() > 0
+                            and self.site.position_ok(robot, (p.x, p.y))):
                         site_missing.append(robot + '/site_keepout')
             except TransformException:
                 frames[robot] = False
-        servers = {r: all(a.server_is_ready() for a in clients) for r, clients in self.actions.items()}
+        servers = {r: client.ready() for r, client in self.actions.items()}
+        with self.lock:
+            self._update_ready(now, frames, servers, missing_maps, site_missing)
+
+    def _update_ready(self, now, frames, servers, missing_maps, site_missing):
         missing = self.sync.check(now, frames, servers)
         if site_missing or missing_maps:
             missing.extend(site_missing + missing_maps)
@@ -193,14 +230,14 @@ class TeamGate(Node):
         if self.previous_status != report or time.monotonic() - self.last_status > 1:
             self.status.publish(String(data=report))
             if report != self.previous_status:
-                self.get_logger().info(report)
+                rospy.loginfo(report)
             self.previous_status = report
             self.last_status = time.monotonic()
 
     def close(self):
         if self.interlock:
             self.interlock.signal(False)
-        if rclpy.ok():
+        if not rospy.is_shutdown():
             for out in self.outputs.values():
                 out.publish(self.zero())
         if self.proc and self.proc.poll() is None:
@@ -213,19 +250,17 @@ class TeamGate(Node):
 
 
 def main():
-    rclpy.init()
-    node = TeamGate()
+    rospy.init_node('team_gate')
+    team = TeamGate()
     try:
-        while rclpy.ok() and node.failure is None:
-            rclpy.spin_once(node, timeout_sec=.2)
-        if node.failure:
-            raise RuntimeError(node.failure)
-    except KeyboardInterrupt:
-        pass
+        while not rospy.is_shutdown() and team.failure is None:
+            time.sleep(.1)
+        if team.failure:
+            raise RuntimeError(team.failure)
     finally:
-        node.close()
-        node.destroy_node()
-        rclpy.try_shutdown()
+        team.timer.shutdown()
+        team.timer.join()
+        team.close()
 
 
 if __name__ == '__main__':

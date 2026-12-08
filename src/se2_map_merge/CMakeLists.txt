@@ -26,55 +26,17 @@ if(BUILD_TESTING)
   add_test(NAME test_se2_map_merge COMMAND test_se2_map_merge)
 endif()
 
-# ROS 2 nodes built automatically when invoked via colcon / ament_cmake
-find_package(ament_cmake QUIET)
-if(ament_cmake_FOUND)
-  find_package(rclcpp REQUIRED)
-  find_package(nav_msgs REQUIRED)
-  find_package(sensor_msgs REQUIRED)
-  find_package(geometry_msgs REQUIRED)
-  find_package(std_msgs REQUIRED)
-  find_package(tf2 REQUIRED)
-  find_package(tf2_msgs REQUIRED)
-  find_package(tf2_ros REQUIRED)
-
-  add_executable(se2_map_merge_node src/se2_map_merge_node.cpp)
-  target_link_libraries(se2_map_merge_node PRIVATE
-    se2_map_merge_core
-    rclcpp::rclcpp
-    ${nav_msgs_TARGETS}
-    ${geometry_msgs_TARGETS}
-    ${std_msgs_TARGETS}
-    ${tf2_msgs_TARGETS}
-    tf2::tf2
-    tf2_ros::tf2_ros
-  )
-  target_compile_options(se2_map_merge_node PRIVATE -O3 -Wall -Wextra)
-
-  add_executable(cloud_merger_node src/cloud_merger_node.cpp)
-  target_link_libraries(cloud_merger_node PRIVATE
-    se2_map_merge_core
-    rclcpp::rclcpp
-    ${sensor_msgs_TARGETS}
-    ${geometry_msgs_TARGETS}
-    tf2::tf2
-    tf2_ros::tf2_ros
-  )
-  target_compile_options(cloud_merger_node PRIVATE -O3 -Wall -Wextra)
-
-  install(TARGETS
-    se2_map_merge_core
-    se2_map_merge_node
-    cloud_merger_node
-    ARCHIVE DESTINATION lib
-    LIBRARY DESTINATION lib
-    RUNTIME DESTINATION lib/${PROJECT_NAME}
-  )
-
-  install(DIRECTORY include/
-    DESTINATION include
-  )
-
-  ament_export_include_directories(include)
-  ament_package()
+find_package(catkin QUIET COMPONENTS roscpp nav_msgs sensor_msgs geometry_msgs std_msgs tf2 tf2_ros tf2_msgs)
+if(catkin_FOUND)
+  catkin_package(INCLUDE_DIRS include LIBRARIES se2_map_merge_core)
+  foreach(node se2_map_merge_node cloud_merger_node)
+    add_executable(${node} src/${node}.cpp)
+    target_include_directories(${node} PRIVATE ${catkin_INCLUDE_DIRS})
+    target_link_libraries(${node} PRIVATE se2_map_merge_core ${catkin_LIBRARIES})
+    add_dependencies(${node} ${catkin_EXPORTED_TARGETS})
+  endforeach()
+  install(TARGETS se2_map_merge_core se2_map_merge_node cloud_merger_node
+    ARCHIVE DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
+    RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})
+  install(DIRECTORY include/${PROJECT_NAME}/ DESTINATION ${CATKIN_PACKAGE_INCLUDE_DESTINATION})
 endif()

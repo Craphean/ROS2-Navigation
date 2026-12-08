@@ -1,99 +1,50 @@
-"""M3 config / launcher wiring: shared global costmap, teammate clouds, coordinator params."""
-
-from __future__ import annotations
-
-import re
-import subprocess
+"""Noetic move_base and multi-robot exploration graph."""
 from pathlib import Path
+from xml.etree.ElementTree import parse
 
 import yaml
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-NAV2 = REPO_ROOT / "config" / "nav2_multirobot_slam_params.yaml"
-SE2 = REPO_ROOT / "config" / "se2_map_merge_params.yaml"
-COORD = REPO_ROOT / "config" / "coordinator_params.yaml"
-LAUNCHER = REPO_ROOT / "scripts" / "tb3_multi_explore_slam.sh"
-NODE = REPO_ROOT / "src" / "hier_explore_core" / "hier_explore_core" / "coordinator_node.py"
+from hier_explore_bringup import simulation
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def _load(p: Path):
-    return yaml.safe_load(p.read_text(encoding="utf-8"))
+def make_graph(tmp_path, monkeypatch, *argv):
+    monkeypatch.setattr(simulation, "render_xacro", lambda source, target, **kwargs: target.touch())
+    cli = simulation.parser()
+    return simulation.simulation(cli.parse_args(["--world", "mine", *argv]), tmp_path)
 
 
-def test_global_costmap_static_layer_uses_shared_map():
-    cfg = _load(NAV2)
-    static = cfg["global_costmap"]["global_costmap"]["ros__parameters"]["static_layer"]
-    assert static["map_topic"] == "shared_map"  # relative -> /<ns>/shared_map
-    assert static["map_subscribe_transient_local"] is True
+def test_full_graph_uses_namespaced_slam_shared_maps_and_octomap(tmp_path, monkeypatch):
+    graph = make_graph(tmp_path, monkeypatch, "--robots", "4")
+    assert [el.attrib["ns"] for el in graph.findall("group")] == ["robot1", "robot2", "robot3", "robot4"]
+    for group in graph.findall("group"):
+        params = yaml.safe_load(group.find('node[@pkg="gmapping"]/rosparam').text)
+        assert params["map_frame"] == group.attrib["ns"] + "/map"
+        assert group.find('include/arg[@name="map_topic"]').attrib["value"] == "shared_map"
+        assert group.find('include/arg[@name="teammates"]').attrib["value"] == "true"
+    params = yaml.safe_load(graph.find('node[@type="se2_map_merge_node"]/rosparam').text)
+    assert params["publish_per_robot_shared_map"] is True
+    assert params["relay_namespaced_tf"] is False
+    assert params["shared_frames_prefixed"] is True
+    assert graph.find('node[@type="octomap_server_node"]/remap').attrib["to"] == "/octomap_cloud_input"
 
 
-def test_local_voxel_layer_has_teammates_source():
-    cfg = _load(NAV2)
-    vox = cfg["local_costmap"]["local_costmap"]["ros__parameters"]["voxel_layer"]
-    assert vox["observation_sources"].split() == ["scan", "points", "teammates"]
-    tm = vox["teammates"]
-    assert tm["topic"] == "teammates_cloud"
-    assert tm["data_type"] == "PointCloud2"
-    assert tm["marking"] is True and tm["clearing"] is True
-    # Clearing ring (2.85 m) must be raytraced but never marked.
-    assert tm["obstacle_max_range"] < 2.85 < tm["raytrace_max_range"]
-    # Cloud z = 0.17 m lies inside the marking band.
-    assert tm["min_obstacle_height"] < 0.17 < tm["max_obstacle_height"]
-    # Original sources untouched.
-    assert vox["points"]["topic"] == "points" and vox["points"]["clearing"] is False
-    assert vox["scan"]["data_type"] == "LaserScan"
+def test_legacy_keeps_local_maps_and_stock_explorers(tmp_path, monkeypatch):
+    graph = make_graph(tmp_path, monkeypatch, "--profile", "legacy", "--cloud", "false")
+    assert graph.find('node[@pkg="multirobot_map_merge"]') is not None
+    assert graph.find('node[@type="coordinator_node"]') is None
+    for group in graph.findall("group"):
+        assert group.find('node[@pkg="explore_lite"]') is not None
+        assert group.find('include/arg[@name="map_topic"]').attrib["value"] == "map"
 
 
-def test_se2_merge_publishes_shared_maps():
-    p = _load(SE2)["/**"]["ros__parameters"]
-    assert p["publish_per_robot_shared_map"] is True
-
-
-def test_coordinator_m3_params_documented_and_declared():
-    p = _load(COORD)["multi_robot_coordinator"]["ros__parameters"]
-    src = NODE.read_text(encoding="utf-8")
-    keys = [
-        "use_geodesic_distance", "geodesic_min_clearance", "geodesic_max_dist",
-        "use_los_fov_optimizer", "residual_viewpoint_r_min", "residual_viewpoint_r_max",
-        "residual_viewpoint_samples", "lidar_sensor_z", "lidar_vfov_min_deg",
-        "lidar_vfov_max_deg", "residual_max_eff_range", "teammate_deconfliction_enable",
-        "teammate_cloud_rate_hz", "corridor_mutex_enable", "corridor_narrow_margin",
-        "corridor_robot_radius",
-    ]
-    for k in keys:
-        assert k in p, k
-        assert re.search(rf'p\("{k}"', src), f"{k} not declared in coordinator_node.py"
-    assert p["lidar_vfov_min_deg"] == -30.0 and p["lidar_vfov_max_deg"] == 55.0
-    assert p["teammate_cloud_rate_hz"] == 5.0
-
-
-def test_launcher_syntax_and_m3_ordering():
-    subprocess.run(["bash", "-n", str(LAUNCHER)], check=True)
-    s = LAUNCHER.read_text(encoding="utf-8")
-    # se2_map_merge_node must start before the Nav2 activation wait loop, since
-    # every global_costmap static layer waits for /<ns>/shared_map.
-    i_merge = s.index("ros2 run se2_map_merge se2_map_merge_node")
-    i_wait = s.index("Waiting for /robot1 and /robot2 SLAM & Nav2 stacks")
-    assert i_merge < i_wait
-    # The wait loop also watches the merger process.
-    assert "se2_map_merge_node exited early" in s
-    # Legacy ablation falls back to each robot's own SLAM map.
-    assert "s/map_topic: shared_map/map_topic: map/" in s
-    i_rewrite = s.index("s/map_topic: shared_map/map_topic: map/")
-    i_bringup = s.index("exec ros2 launch nav2_bringup bringup_launch.py")
-    assert i_rewrite < i_bringup
-
-
-def test_launcher_spawn_is_deterministic_per_seed():
-    s = LAUNCHER.read_text(encoding="utf-8")
-    assert "shuf -i" not in s
-    start = s.index("pick_two_stations() {")
-    end = s.index("\n}\n", start) + 3
-    fn = s[start:end]
-    script = fn + 'for seed in 1 2 3; do SPAWN_SEED=$seed; pick_two_stations 9; echo "$idx1 $idx2"; done\n'
-    out1 = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout
-    out2 = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout
-    assert out1 == out2
-    for line in out1.strip().splitlines():
-        a, b = map(int, line.split())
-        assert a != b and 0 <= a < 9 and 0 <= b < 9
+def test_move_base_layers_read_namespaced_navigation_inputs():
+    launch = parse(ROOT / "src/hier_explore_bringup/launch/move_base.launch")
+    cfg = yaml.safe_load(launch.find('node/rosparam[@subst_value="true"]').text)
+    assert cfg["global_costmap"]["static"]["map_topic"] == "$(arg map_topic)"
+    obstacle = cfg["local_costmap"]["obstacles"]
+    assert obstacle["scan"]["data_type"] == "LaserScan"
+    assert obstacle["points"]["data_type"] == "PointCloud2"
+    assert obstacle["teammates"]["topic"] == "teammates_cloud"
+    assert obstacle["teammates"]["raytrace_range"] > obstacle["teammates"]["obstacle_range"]

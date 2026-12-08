@@ -63,7 +63,7 @@ def _cell(x: float, y: float, res: float = RES):
 
 
 def test_cpp_kernel_is_built():
-    # The colcon build always compiles _geom_kernel; a silent fallback to the
+    # The catkin build always compiles _geom_kernel; a silent fallback to the
     # Euclidean path would invalidate every M3 benchmark.
     assert has_cpp_kernel()
 

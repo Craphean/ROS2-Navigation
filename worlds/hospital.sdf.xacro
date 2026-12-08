@@ -15,29 +15,6 @@
     </physics>
 
     <!-- 仿真引擎核心插件 (与 gz-sim / Nav2 完美兼容) -->
-    <plugin
-      filename="gz-sim-physics-system"
-      name="gz::sim::systems::Physics">
-    </plugin>
-    <plugin
-      filename="gz-sim-user-commands-system"
-      name="gz::sim::systems::UserCommands">
-    </plugin>
-    <xacro:unless value="$(arg headless)">
-      <plugin
-        filename="gz-sim-scene-broadcaster-system"
-        name="gz::sim::systems::SceneBroadcaster">
-      </plugin>
-    </xacro:unless>
-    <plugin
-      filename="gz-sim-sensors-system"
-      name="gz::sim::systems::Sensors">
-      <render_engine>ogre2</render_engine>
-    </plugin>
-    <plugin
-      filename="gz-sim-imu-system"
-      name="gz::sim::systems::Imu">
-    </plugin>
 
     <!-- 顶部漫反射照明 (模拟医院明亮室内日光灯) -->
     <light name="ceiling_light_center" type="directional">
@@ -243,33 +220,33 @@
 
     <!-- [病房 A: 普通双人病房 (西北区)] -->
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/CGMClassic</uri>
+      <uri>model://CGMClassic</uri>
       <name>ward_a_bed_1</name>
       <pose>-5.2 4.2 0 0 0 1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/WhiteCabinet</uri>
+      <uri>model://WhiteCabinet</uri>
       <name>ward_a_cabinet_1</name>
       <pose>-6.8 4.2 0 0 0 0</pose>
       <static>true</static>
     </include>
 
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/CGMClassic</uri>
+      <uri>model://CGMClassic</uri>
       <name>ward_a_bed_2</name>
       <pose>-2.2 4.2 0 0 0 1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/WhiteCabinet</uri>
+      <uri>model://WhiteCabinet</uri>
       <name>ward_a_cabinet_2</name>
       <pose>-0.8 4.2 0 0 0 0</pose>
       <static>true</static>
     </include>
 
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/foldable_chair</uri>
+      <uri>model://foldable_chair</uri>
       <name>ward_a_chair</name>
       <pose>-3.7 2.5 0 0 0 0</pose>
       <static>true</static>
@@ -277,25 +254,25 @@
 
     <!-- [病房 B: 重症监护与急救病房 ICU (东北区)] -->
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/CGMClassic</uri>
+      <uri>model://CGMClassic</uri>
       <name>icu_bed</name>
       <pose>4.2 4.2 0 0 0 1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/MetalCabinet</uri>
+      <uri>model://MetalCabinet</uri>
       <name>icu_metal_cabinet_1</name>
       <pose>2.0 5.4 0 0 0 0</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/MetalCabinet</uri>
+      <uri>model://MetalCabinet</uri>
       <name>icu_metal_cabinet_2</name>
       <pose>6.5 5.4 0 0 0 0</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/WhiteCabinet</uri>
+      <uri>model://WhiteCabinet</uri>
       <name>icu_white_cabinet</name>
       <pose>2.0 3.0 0 0 0 1.57</pose>
       <static>true</static>
@@ -303,32 +280,32 @@
 
     <!-- [门诊与分诊大厅 / 护士站 (西南区)] -->
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Desk</uri>
+      <uri>model://Desk</uri>
       <name>triage_desk</name>
       <pose>-3.8 -2.4 0 0 0 0</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/OfficeChairGrey</uri>
+      <uri>model://OfficeChairGrey</uri>
       <name>triage_nurse_chair</name>
       <pose>-3.8 -3.1 0 0 0 1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/SquareShelf</uri>
+      <uri>model://SquareShelf</uri>
       <name>triage_archive_shelf</name>
       <pose>-6.8 -4.5 0 0 0 0</pose>
       <static>true</static>
     </include>
     <!-- 候诊长椅排 -->
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Chair</uri>
+      <uri>model://Chair</uri>
       <name>waiting_chair_1</name>
       <pose>-2.0 -3.8 0 0 0 -1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Chair</uri>
+      <uri>model://Chair</uri>
       <name>waiting_chair_2</name>
       <pose>-3.0 -3.8 0 0 0 -1.57</pose>
       <static>true</static>
@@ -336,37 +313,37 @@
 
     <!-- [医生诊断室与药品储备站 (东南区)] -->
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Desk</uri>
+      <uri>model://Desk</uri>
       <name>doctor_desk</name>
       <pose>3.5 -3.5 0 0 0 0</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/OfficeChairGrey</uri>
+      <uri>model://OfficeChairGrey</uri>
       <name>doctor_chair</name>
       <pose>3.5 -4.2 0 0 0 1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Chair</uri>
+      <uri>model://Chair</uri>
       <name>patient_consult_chair</name>
       <pose>3.5 -2.6 0 0 0 -1.57</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/MetalCabinet</uri>
+      <uri>model://MetalCabinet</uri>
       <name>pharmacy_storage_cabinet_1</name>
       <pose>6.8 -3.0 0 0 0 3.14</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/MetalCabinet</uri>
+      <uri>model://MetalCabinet</uri>
       <name>pharmacy_storage_cabinet_2</name>
       <pose>6.8 -4.5 0 0 0 3.14</pose>
       <static>true</static>
     </include>
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/SquareShelf</uri>
+      <uri>model://SquareShelf</uri>
       <name>doctor_shelf</name>
       <pose>1.5 -5.2 0 0 0 0</pose>
       <static>true</static>
@@ -374,7 +351,7 @@
 
     <!-- [主走廊端部候诊椅 (东端走廊过渡区)] -->
     <include>
-      <uri>https://fuel.gazebosim.org/1.0/OpenRobotics/models/Chair</uri>
+      <uri>model://Chair</uri>
       <name>corridor_end_chair</name>
       <pose>7.2 0.0 0 0 0 3.14</pose>
       <static>true</static>

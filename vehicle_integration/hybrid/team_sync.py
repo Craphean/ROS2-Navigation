@@ -56,7 +56,7 @@ class TeamSync:
             if not tf_ok.get(robot):
                 missing.append(robot + '/TF')
             if not actions_ok.get(robot):
-                missing.append(robot + '/Nav2')
+                missing.append(robot + '/move_base')
         # Scans and poses are asynchronous. Compare capture times, not receipt times.
         for signal, age, skew in [('odom', 0.5, 0.35), ('scan', 1., 0.65)] + (
                 [('points', 1.5, 1.)] if self.use_cloud else []):

@@ -1,16 +1,14 @@
 import math
-import subprocess
 import sys
-import tempfile
 import time
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'ros1_ws/src/cav_control/scripts'))
-from link import Link, fresh
+from link import fresh
 from motion import local_arc, local_pose, rear_axle
 
 
@@ -41,23 +39,22 @@ class Geometry(unittest.TestCase):
 
 class Gateway(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='cav-', dir='/tmp')
-        self.a = Link('ros1', self.temp.name)
-        self.b = Link('ros2', self.temp.name)
-        self.addCleanup(self.temp.cleanup)
-        self.addCleanup(self.a.close)
-        self.addCleanup(self.b.close)
-        # Exercise the real callback and tick, substituting only ROS messages/transport.
         rospy = types.ModuleType('rospy')
         rospy.get_time = time.time
         rospy.logwarn_throttle = Mock()
+        rospy.Time = types.SimpleNamespace(from_sec=lambda seconds: seconds)
         msgs = types.ModuleType('cav_msgs.msg')
         msgs.PlanedPath = msgs.Point = msgs.VehicleState = types.SimpleNamespace
-        with patch.dict(sys.modules, {'rospy': rospy, 'cav_msgs.msg': msgs}):
+        modules = {key: MagicMock() for key in ('geometry_msgs.msg', 'nav_msgs.msg',
+                                                 'std_msgs.msg', 'tf2_ros')}
+        with patch.dict(sys.modules, {**modules, 'rospy': rospy, 'cav_msgs.msg': msgs}):
             from ros1_vehicle import VehicleBridge
         import threading
         self.vehicle = VehicleBridge.__new__(VehicleBridge)
-        self.vehicle.link, self.vehicle.lock = self.a, threading.Lock()
+        self.vehicle.lock = threading.Lock()
+        self.vehicle.closed = False
+        self.vehicle.last_state = 0.
+        self.vehicle.publish_feedback = Mock()
         self.vehicle.max_speed, self.vehicle.max_angle = .4, .4
         self.vehicle.ref_x, self.vehicle.ref_y = 0., 0.
         self.vehicle.external_reference = False
@@ -69,25 +66,32 @@ class Gateway(unittest.TestCase):
         self.vehicle.receive(types.SimpleNamespace(timestamp=time.time()-age, x=0., y=0.,
                              heading=0., speed_x=0., speed_y=0., yaw_rate=0., wheelbase=1.))
 
+    def command(self, v, omega, age=0., frame='robot1/base_footprint'):
+        self.vehicle.receive_command(types.SimpleNamespace(
+            header=types.SimpleNamespace(stamp=types.SimpleNamespace(to_sec=lambda: time.time()-age),
+                                         frame_id=frame),
+            twist=types.SimpleNamespace(linear=types.SimpleNamespace(x=v, y=0., z=0.),
+                                        angular=types.SimpleNamespace(x=0., y=0., z=omega))))
+
     def tick(self):
         self.vehicle.step()
         return self.vehicle.pub.publish.call_args.args[0]
 
     def test_move_stop_disconnect(self):
-        self.assertIsNotNone(self.b.latest(8))
+        self.vehicle.publish_feedback.assert_called_once()
         self.assertFalse(self.tick().Go)
-        self.b.send([time.time(), .25, .05])
+        self.command(.25, .05)
         self.assertTrue(self.tick().Go)
-        self.b.send([time.time(), 0., 0.])
+        self.command(0., 0.)
         stop = self.tick()
         self.assertEqual((stop.Go, stop.Estop, stop.planedPath), (False, 3, []))
-        self.b.send([time.time(), .25, .05])
+        self.command(.25, .05)
         self.assertTrue(self.tick().Go)
-        self.vehicle.command[0] -= .4
+        self.vehicle.command = (self.vehicle.command[0] - .4, *self.vehicle.command[1:])
         self.assertFalse(self.tick().Go)
 
     def test_course_path_payload(self):
-        self.b.send([time.time(), .25, -.05])
+        self.command(.25, -.05)
         msg = self.tick()
         self.assertEqual(set(vars(msg)), {'timestamp', 'Go', 'Estop', 'forward_flag', 'backward_flag', 'planedPath'})
         self.assertEqual((msg.Go, msg.Estop, msg.forward_flag, msg.backward_flag), (True, 0, True, False))
@@ -105,7 +109,7 @@ class Gateway(unittest.TestCase):
         self.vehicle.external_reference = True
         self.vehicle.ref_x, self.vehicle.ref_y = .65, -.1
         self.feedback()
-        self.b.send([time.time(), .25, .05])
+        self.command(.25, .05)
         pts = self.tick().planedPath
         self.assertAlmostEqual(pts[0].x, 0.)
         self.assertAlmostEqual(pts[0].y, 0.)
@@ -113,33 +117,21 @@ class Gateway(unittest.TestCase):
         self.assertAlmostEqual(pts[-1].x, axle[1] + .65*math.cos(axle[4]) + .1*math.sin(axle[4]))
         self.assertAlmostEqual(pts[-1].y, axle[2] + .65*math.sin(axle[4]) - .1*math.cos(axle[4]))
 
-    def test_independent_process(self):
-        self.b.close()
-        code = """from link import Link
-import sys,time
-b=Link('ros2',sys.argv[1])
-try:
-    b.send([time.time(), .25, -.05])
-finally:
-    b.close()
-"""
-        import os
-        subprocess.run([sys.executable, '-B', '-c', code, self.temp.name], check=True,
-                       env=dict(os.environ, PYTHONPATH=str(ROOT / 'ros1_ws/src/cav_control/scripts')))
-        # The vehicle publishes continuously; starting another interpreter can
-        # outlast the feedback timeout on a loaded development machine.
-        self.feedback()
+    def test_unexpected_command_frame_stops_vehicle(self):
+        self.command(.2, 0.)
         self.assertTrue(self.tick().Go)
+        self.command(.2, 0., frame='map')
+        self.assertFalse(self.tick().Go)
 
     def test_stale_and_invalid(self):
-        self.b.send([time.time() - 2., .25, 0.])
+        self.command(.25, 0., age=2.)
         self.assertFalse(self.tick().Go)
         self.feedback(age=1.)
-        self.b.send([time.time(), .25, 0.])
+        self.command(.25, 0.)
         self.assertFalse(self.tick().Go)
         self.feedback()
-        self.b.send([time.time(), .25, 0.])
-        self.b.send([time.time(), 0., .3])
+        self.command(.25, 0.)
+        self.command(0., .3)
         self.assertFalse(self.tick().Go)
 
 

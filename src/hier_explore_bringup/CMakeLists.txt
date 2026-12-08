@@ -1,19 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
 project(hier_explore_bringup)
-
-find_package(ament_cmake REQUIRED)
-find_package(ament_cmake_python REQUIRED)
-
-ament_python_install_package(${PROJECT_NAME})
-
-install(
-  DIRECTORY launch
-  DESTINATION share/${PROJECT_NAME}
-)
-
-if(BUILD_TESTING)
-  find_package(ament_cmake_pytest REQUIRED)
-  ament_add_pytest_test(test_hier_explore_bringup test)
-endif()
-
-ament_package()
+find_package(catkin REQUIRED)
+catkin_python_setup()
+catkin_package()
+install(DIRECTORY launch DESTINATION ${CATKIN_PACKAGE_SHARE_DESTINATION})
+catkin_install_python(PROGRAMS scripts/ground_truth.py scripts/merge_pointclouds.py scripts/pointcloud_to_cloud2.py scripts/sim_odom.py scripts/sim_velocity.py scripts/stamp_vehicle_command.py
+  scripts/team_gate.py scripts/team_world.py scripts/virtual_robot.py
+  DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})

@@ -7,29 +7,26 @@
   <maintainer email="maintainer@example.com">Lite-HMRE Maintainers</maintainer>
   <license>MIT</license>
 
-  <buildtool_depend>ament_cmake</buildtool_depend>
-  <buildtool_depend>ament_cmake_python</buildtool_depend>
-
-  <exec_depend>launch</exec_depend>
-  <exec_depend>launch_ros</exec_depend>
-  <exec_depend>ament_index_python</exec_depend>
-  <exec_depend>nav2_bringup</exec_depend>
-  <exec_depend>nav2_minimal_tb3_sim</exec_depend>
-  <exec_depend>robot_state_publisher</exec_depend>
-  <exec_depend>robot_localization</exec_depend>
-  <exec_depend>ros_gz_sim</exec_depend>
-  <exec_depend>ros_gz_bridge</exec_depend>
-  <exec_depend>octomap_server</exec_depend>
-  <exec_depend>se2_map_merge</exec_depend>
+  <buildtool_depend>catkin</buildtool_depend>
   <exec_depend>hier_explore_core</exec_depend>
+  <exec_depend>se2_map_merge</exec_depend>
+  <exec_depend>rospy</exec_depend>
+  <exec_depend>rospack</exec_depend>
+  <exec_depend>roslaunch</exec_depend>
+  <exec_depend>gazebo_ros</exec_depend>
+  <exec_depend>gazebo_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>teb_local_planner</exec_depend>
+  <exec_depend>gazebo_plugins</exec_depend>
+  <exec_depend>gmapping</exec_depend>
+  <exec_depend>move_base</exec_depend>
+  <exec_depend>navfn</exec_depend>
+  <exec_depend>dwa_local_planner</exec_depend>
+  <exec_depend>map_server</exec_depend>
+  <exec_depend>amcl</exec_depend>
+  <exec_depend>robot_localization</exec_depend>
+  <exec_depend>octomap_server</exec_depend>
   <exec_depend>explore_lite</exec_depend>
   <exec_depend>multirobot_map_merge</exec_depend>
   <exec_depend>xacro</exec_depend>
-
-  <test_depend>ament_cmake_pytest</test_depend>
-  <test_depend>python3-pytest</test_depend>
-
-  <export>
-    <build_type>ament_cmake</build_type>
-  </export>
 </package>

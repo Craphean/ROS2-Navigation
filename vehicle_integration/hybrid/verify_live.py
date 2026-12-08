@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only ROS 2 acceptance observer; run before starting the hybrid launch."""
+"""Read-only Noetic acceptance observer; run before starting the hybrid launch."""
 import argparse
 import json
 import math
@@ -7,20 +7,17 @@ from pathlib import Path
 import time
 
 import numpy as np
-import rclpy
-from action_msgs.msg import GoalStatus, GoalStatusArray
+import rospy
+from actionlib_msgs.msg import GoalStatus, GoalStatusArray
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
-from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from std_msgs.msg import String
 
 from team_sync import ROBOTS
 
 
-class Acceptance(Node):
+class Acceptance:
     def __init__(self):
-        super().__init__('team_acceptance')
         self.team = {}
         self.start_cells = self.max_cells = None
         self.poses = {}
@@ -29,17 +26,14 @@ class Acceptance(Node):
         self.action_stamps = {}
         self.progress = {r: {'assigned_goals': 0, 'action_seen': False,
                              'max_displacement_after_goal_m': 0.} for r in ROBOTS}
-        latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
-                             durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.create_subscription(String, '/team/status', self.status, latched)
-        self.create_subscription(OccupancyGrid, '/map', self.on_map, latched)
+
+        rospy.Subscriber('/team/status', String, self.status, queue_size=1)
+        rospy.Subscriber('/map', OccupancyGrid, self.on_map, queue_size=1)
         for r in ROBOTS:
-            self.create_subscription(Odometry, f'/{r}/odom', lambda m, r=r: self.pose(r, m),
-                                     qos_profile_sensor_data)
-            self.create_subscription(PoseStamped, f'/{r}/exploration_goal', lambda m, r=r: self.goal(r, m), 10)
-            for action in ('navigate_to_pose', 'navigate_through_poses'):
-                self.create_subscription(GoalStatusArray, f'/{r}/{action}/_action/status',
-                                         lambda m, r=r: self.action(r, m), latched)
+            rospy.Subscriber(f'/{r}/odom', Odometry, lambda m, r=r: self.pose(r, m), queue_size=1)
+            rospy.Subscriber(f'/{r}/exploration_goal', PoseStamped, lambda m, r=r: self.goal(r, m), queue_size=10)
+            rospy.Subscriber(f'/{r}/move_base/status', GoalStatusArray,
+                             lambda msg, name=r: self.action(name, msg), queue_size=5)
 
     def status(self, msg):
         self.team = json.loads(msg.data)
@@ -53,8 +47,8 @@ class Acceptance(Node):
 
     def action(self, robot, msg):
         for s in msg.status_list:
-            if s.status in (GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING, GoalStatus.STATUS_SUCCEEDED):
-                stamp = s.goal_info.stamp.sec + s.goal_info.stamp.nanosec * 1e-9
+            if s.status in (GoalStatus.PENDING, GoalStatus.ACTIVE, GoalStatus.SUCCEEDED):
+                stamp = s.goal_id.stamp.to_sec()
                 self.action_stamps[robot] = max(self.action_stamps.get(robot, 0.), stamp)
         self.match(robot)
 
@@ -63,7 +57,7 @@ class Acceptance(Node):
             self.progress[robot]['action_seen'] = True
 
     def goal(self, robot, msg):
-        self.first_goal.setdefault(robot, msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
+        self.first_goal.setdefault(robot, msg.header.stamp.secs + msg.header.stamp.nsecs * 1e-9)
         self.match(robot)
         self.progress[robot]['assigned_goals'] += 1
         if robot in self.poses:
@@ -93,12 +87,12 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('Expected a positive timeout')
-    rclpy.init(args=[])
+    rospy.init_node('team_acceptance')
     node = Acceptance()
     try:
         deadline = time.monotonic() + args.timeout
-        while rclpy.ok() and time.monotonic() < deadline:
-            rclpy.spin_once(node, timeout_sec=.25)
+        while not rospy.is_shutdown() and time.monotonic() < deadline:
+            time.sleep(.25)
             if node.result()['passed'] or node.team.get('failure'):
                 break
         result = node.result()
@@ -108,8 +102,7 @@ def main():
             args.output.write_text(data + '\n')
         return 0 if result['passed'] else 1
     finally:
-        node.destroy_node()
-        rclpy.try_shutdown()
+        rospy.signal_shutdown('acceptance complete')
 
 
 if __name__ == '__main__':

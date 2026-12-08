@@ -14,7 +14,6 @@ sys.path.insert(0, str(KIT / 'bridge'))
 sys.path.insert(0, str(KIT / 'hybrid'))
 sys.path.insert(0, str(KIT / 'ros1_ws/src/cav_control/scripts'))
 from cloud_scan import Projection, xyz_fields
-from scan_link import ScanLink
 
 
 class CloudProjectionTest(unittest.TestCase):
@@ -42,19 +41,6 @@ class CloudProjectionTest(unittest.TestCase):
         np.testing.assert_allclose(p.ranges(*np.array([[0.,0.,2.]]).T), expected)
         with self.assertRaises(ValueError):
             p.ranges(*np.zeros((3,2)))
-
-    def test_full_scan_link_does_not_truncate(self):
-        with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
-            sender, receiver = ScanLink('ros1', tmp), ScanLink('ros2', tmp)
-            try:
-                fields = [1750000000, 123456789] + [i/37. for i in range(360)]
-                sender.send_scan(*fields[:2], fields[2:])
-                sec, ns, ranges = receiver.latest_scan()
-                self.assertEqual((sec, ns), tuple(fields[:2]))
-                np.testing.assert_allclose(ranges, fields[2:])
-            finally:
-                sender.close()
-                receiver.close()
 
     def test_supervisor_stops_peer_on_exit(self):
         with tempfile.TemporaryDirectory() as tmp:

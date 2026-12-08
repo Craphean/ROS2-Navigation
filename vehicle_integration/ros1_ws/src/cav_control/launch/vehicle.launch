@@ -1,0 +1,37 @@
+<launch>
+  <arg name="publish_odom" default="false"/>
+  <arg name="vehicle_bridge" default="true"/>
+  <arg name="path_only" default="false"/>
+  <arg name="control_topic" default="/robot1/cav/control_preview"/>
+  <arg name="driver_node" default=""/>
+  <arg name="state_topic" default="/VehicleState"/>
+  <arg name="max_speed" default="0.4"/>
+  <arg name="max_angle" default="0.4"/>
+  <arg name="ref_x" default="0.0"/>
+  <arg name="ref_y" default="0.0"/>
+  <node if="$(arg vehicle_bridge)" pkg="cav_control" type="ros1_vehicle.py" name="cav_vehicle" required="true" output="screen">
+    <param name="publish_odom" value="$(arg publish_odom)" type="bool"/>
+    <param name="max_speed" value="$(arg max_speed)" type="double"/>
+    <param name="max_angle" value="$(arg max_angle)" type="double"/>
+    <param name="ref_x" value="$(arg ref_x)" type="double"/>
+    <param name="ref_y" value="$(arg ref_y)" type="double"/>
+    <remap from="/robot1/cav/PlanedPath" to="$(eval '/PlanedPath' if arg('path_only') else '/robot1/cav/PlanedPath')"/>
+    <remap from="/VehicleState" to="$(arg state_topic)"/>
+  </node>
+  <node unless="$(arg path_only)" pkg="cav_control" type="cav_control" name="cav_control" required="true" output="screen">
+    <param name="local_arc" value="true"/>
+    <param name="max_speed" value="$(arg max_speed)" type="double"/>
+    <param name="max_angle" value="$(arg max_angle)" type="double"/>
+    <remap from="/VehicleState" to="/robot1/cav/VehicleState"/>
+    <remap from="/PlanedPath" to="/robot1/cav/PlanedPath"/>
+    <remap from="/Control" to="/robot1/cav/control_preview"/>
+  </node>
+  <node if="$(eval not arg('path_only') and arg('control_topic') != '/robot1/cav/control_preview')"
+        pkg="cav_control" type="drive_gate.py" name="cav_drive_gate" required="true" output="screen">
+    <param name="max_speed" value="$(arg max_speed)" type="double"/>
+    <param name="max_angle" value="$(arg max_angle)" type="double"/>
+    <param name="driver_node" value="$(arg driver_node)" type="str"/>
+    <remap from="state" to="$(arg state_topic)"/>
+    <remap from="command" to="$(arg control_topic)"/>
+  </node>
+</launch>

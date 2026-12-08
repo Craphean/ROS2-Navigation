@@ -92,16 +92,15 @@ class GoalStatusMerger:
             self._sources[source] = ("", 0, stamp, now)
             return
         status = msg.status_list[-1]
-        stamp = (
-            float(status.goal_info.stamp.sec)
-            + float(status.goal_info.stamp.nanosec) * 1e-9
-        )
+        stamp = status.goal_id.stamp.to_sec()
+        # Keep the console's public status contract while consuming ROS actionlib.
+        code = {0: 1, 1: 2, 2: 5, 3: 4, 4: 6, 5: 6, 6: 3, 7: 3, 8: 5, 9: 6}.get(status.status, 0)
         previous = self._sources.get(source)
         if previous and stamp > 0.0 and stamp < previous[2] - 1e-6:
             return
         self._sources[source] = (
-            status.goal_info.goal_id.uuid,
-            int(status.status),
+            status.goal_id.id,
+            code,
             stamp,
             now,
         )
@@ -163,13 +162,13 @@ class StateStore:
             self.map_stats = stats
             self.map_seq += 1
             self.map_stamp = (
-                float(msg.header.stamp.sec) + float(msg.header.stamp.nanosec) * 1e-9
+                msg.header.stamp.to_sec()
             )
             self.map_wall = time.monotonic()
 
     def on_clock(self, msg: Any) -> None:
         with self.lock:
-            self.clock = float(msg.clock.sec) + float(msg.clock.nanosec) * 1e-9
+            self.clock = msg.clock.to_sec()
             self.clock_wall = time.monotonic()
 
     def on_odom(self, ns: str, msg: Any) -> None:

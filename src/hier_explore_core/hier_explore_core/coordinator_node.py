@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ROS 2 coordinator node orchestrating 2.5D-3D hierarchical multi-robot exploration.
+"""ROS Noetic coordinator node orchestrating 2.5D-3D hierarchical multi-robot exploration.
 
 Supports arbitrary N robots (N = 1, 2, 3, 4, ...), feature-flag ablation profiles,
 and clean separation between ROS I/O and pure-Python/C++ planning modules.
@@ -13,33 +13,17 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
-import rclpy
-from action_msgs.msg import GoalStatus
-from geometry_msgs.msg import Point, PoseStamped, Quaternion
-from nav2_msgs.action import BackUp, NavigateThroughPoses, NavigateToPose
+import rospy
+import tf2_ros
+from actionlib_msgs.msg import GoalStatus
+from geometry_msgs.msg import PoseStamped, Quaternion
 from nav_msgs.msg import OccupancyGrid, Path
-from rclpy.action import ActionClient
-from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.duration import Duration
-from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
-from rclpy.node import Node
-from rclpy.qos import (
-    DurabilityPolicy,
-    HistoryPolicy,
-    QoSProfile,
-    ReliabilityPolicy,
-)
-from rclpy.time import Time
+from sensor_msgs import point_cloud2
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import Bool, Float64
 from visualization_msgs.msg import MarkerArray
-import tf2_ros
 
-try:
-    from sensor_msgs_py import point_cloud2
-except ImportError:  # pragma: no cover
-    point_cloud2 = None
-
+from .navigation import MoveBaseClient
 from .convergence import ConvergenceParams, ConvergenceTracker
 from .deconfliction import (
     CorridorMutexManager,
@@ -73,7 +57,6 @@ from .supervisor import (
     FailureBookkeeper,
     check_no_progress_success,
     check_waypoint_invalid,
-    is_out_of_bounds_failure,
 )
 from .visualizer import build_exploration_markers
 from .voxel_index import InfoGainParams, VoxelColumnIndex, VoxelParams
@@ -93,11 +76,10 @@ def quaternion_to_yaw(q: Quaternion) -> float:
     return math.atan2(siny_cosp, cosy_cosp)
 
 
-class MultiRobotCoordinator(Node):
+class MultiRobotCoordinator:
     """Modular N-robot 2.5D-3D hierarchical exploration coordinator."""
 
     def __init__(self) -> None:
-        super().__init__("multi_robot_coordinator")
         self._declare_and_load_params()
 
         self.bookkeeper = FailureBookkeeper(
@@ -151,23 +133,22 @@ class MultiRobotCoordinator(Node):
         self._state_lock = threading.RLock()
 
         # ROS interfaces
-        self.cb_group = ReentrantCallbackGroup()
         self.tf_buffer = tf2_ros.Buffer()
-        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer)
         self._init_robots()
         self._init_ros_io()
 
         timer_period = 1.0 / max(0.1, self.rate_hz)
-        self.timer = self.create_timer(
-            timer_period, self.coordination_cycle, callback_group=self.cb_group
+        self.timer = rospy.Timer(
+            rospy.Duration(timer_period), lambda _event: self.coordination_cycle()
         )
         self.teammates_timer = None
         if self.teammate_deconfliction_enable and len(self.robots) >= 2:
             tm_period = 1.0 / max(1.0, self.teammate_cloud_rate_hz)
-            self.teammates_timer = self.create_timer(
-                tm_period, self._publish_teammates_clouds, callback_group=self.cb_group
+            self.teammates_timer = rospy.Timer(
+                rospy.Duration(tm_period), lambda _event: self._publish_teammates_clouds()
             )
-        self.get_logger().info(
+        rospy.loginfo(
             f"MultiRobotCoordinator ready for {list(self.robots.keys())} @ {self.rate_hz} Hz "
             f"(cpp_kernel={has_cpp_kernel()}, 3d_gain={self.use_3d_gain}, "
             f"geodesic={self.use_geodesic_distance}, los_fov={self.residual_params.use_los_fov_optimizer}, "
@@ -178,7 +159,8 @@ class MultiRobotCoordinator(Node):
     # Parameter loading & ROS initialization
     # ------------------------------------------------------------------
     def _declare_and_load_params(self) -> None:
-        p = self.declare_parameter
+        defaults = {}
+        p = defaults.setdefault
         p("robot_namespaces", ["robot1", "robot2"])
         p("rate_hz", 0.5)
         p("min_frontier_size", 5)
@@ -240,7 +222,6 @@ class MultiRobotCoordinator(Node):
         # Tour supervision & recovery
         p("use_through_poses", True)
         p("through_poses_fail_limit", 2)
-        p("action_wait_sec", 2.0)
         p("tf_wait_sec", 0.1)
         p("tour_timeout_per_waypoint", 25.0)
         p("tour_stall_window", 12.0)
@@ -250,10 +231,6 @@ class MultiRobotCoordinator(Node):
         p("tour_max_rewrites", 2)
         p("lookahead_handoff_dist", 1.1)
         p("invalidation_grace_sec", 3.0)
-        p("backup_recovery_enable", True)
-        p("backup_distance", 0.40)
-        p("backup_speed", 0.06)
-        p("backup_cooldown", 20.0)
         p("nav_outage_warn_period", 15.0)
         p("exploration_halt_topic", "/exploration/halt")
 
@@ -309,25 +286,9 @@ class MultiRobotCoordinator(Node):
         # External baseline planner mode: "default" (Lite-HMRE / ablations) | "cure" | "mmpf"
         p("planner_mode", "default")
 
-        g = lambda name: self.get_parameter(name).value
-        self.namespaces = [
-            ns.strip("/")
-            for ns in (
-                self.get_parameter("robot_namespaces")
-                .get_parameter_value()
-                .string_array_value
-                or ["robot1", "robot2"]
-            )
-        ]
-        # Dynamically declare <ns>_init_pose for arbitrary N robots
-        default_inits = {
-            "robot1": [-2.0, -0.5, 0.0],
-            "robot2": [0.0, 0.5, 0.0],
-        }
-        for ns in self.namespaces:
-            param_name = f"{ns}_init_pose"
-            if not self.has_parameter(param_name):
-                self.declare_parameter(param_name, default_inits.get(ns, [0.0, 0.0, 0.0]))
+        g = lambda name: rospy.get_param("~" + name, defaults[name])
+        self.namespaces = [ns.strip("/") for ns in g("robot_namespaces")]
+        self.map_frames_prefixed = rospy.get_param("~map_frames_prefixed", True)
 
         self.rate_hz = float(g("rate_hz"))
         self.planner_mode = str(g("planner_mode")).strip().lower() or "default"
@@ -406,7 +367,6 @@ class MultiRobotCoordinator(Node):
 
         self.use_through_poses = bool(g("use_through_poses"))
         self.through_poses_fail_limit = int(g("through_poses_fail_limit"))
-        self.action_wait_sec = float(g("action_wait_sec"))
         self.tf_wait_sec = max(0.0, float(g("tf_wait_sec")))
         self.tour_timeout_per_waypoint = float(g("tour_timeout_per_waypoint"))
         self.tour_stall_window = float(g("tour_stall_window"))
@@ -415,10 +375,6 @@ class MultiRobotCoordinator(Node):
         self.tour_max_rewrites = int(g("tour_max_rewrites"))
         self.lookahead_handoff_dist = max(0.0, float(g("lookahead_handoff_dist")))
         self.invalidation_grace_sec = max(1.0, float(g("invalidation_grace_sec")))
-        self.backup_recovery_enable = bool(g("backup_recovery_enable"))
-        self.backup_distance = float(g("backup_distance"))
-        self.backup_speed = float(g("backup_speed"))
-        self.backup_cooldown = float(g("backup_cooldown"))
         self.nav_outage_warn_period = float(g("nav_outage_warn_period"))
         self.halt_topic = str(g("exploration_halt_topic"))
 
@@ -480,79 +436,36 @@ class MultiRobotCoordinator(Node):
     def _init_robots(self) -> None:
         self.robots: Dict[str, RobotTracker] = {}
         for ns in self.namespaces:
-            init_pose = self.get_parameter(f"{ns}_init_pose").value
+            init_pose = rospy.get_param(f"~{ns}_init_pose", [0.0, 0.0, 0.0])
             robot = RobotTracker(ns, init_pose)
             robot.use_through_poses = self.use_through_poses
-            robot.action_client = ActionClient(
-                self, NavigateToPose, f"/{ns}/navigate_to_pose", callback_group=self.cb_group
-            )
-            robot.through_client = ActionClient(
-                self, NavigateThroughPoses, f"/{ns}/navigate_through_poses", callback_group=self.cb_group
-            )
-            robot.backup_client = ActionClient(
-                self, BackUp, f"/{ns}/backup", callback_group=self.cb_group
-            )
-            if self.use_through_poses and self.action_wait_sec > 0.0:
-                if not robot.through_client.wait_for_server(timeout_sec=self.action_wait_sec):
-                    robot.use_through_poses = False
-                    self.get_logger().warning(
-                        f"[{ns}] navigate_through_poses unavailable after {self.action_wait_sec:.1f}s; using NavigateToPose."
-                    )
-            robot.goal_pub = self.create_publisher(PoseStamped, f"/{ns}/exploration_goal", 10)
-            robot.plan_pub = self.create_publisher(Path, f"/{ns}/plan_world", 10)
+            robot.action_client = MoveBaseClient(f"/{ns}/move_base")
+            robot.goal_pub = rospy.Publisher(f"/{ns}/exploration_goal", PoseStamped, queue_size=10)
+            robot.plan_pub = rospy.Publisher(f"/{ns}/plan_world", Path, queue_size=10)
             if self.teammate_deconfliction_enable:
-                robot.teammates_pub = self.create_publisher(
-                    PointCloud2, f"/{ns}/teammates_cloud", 5
-                )
-            robot.plan_sub = self.create_subscription(
-                Path,
-                f"/{ns}/plan",
-                lambda msg, r=robot: self.plan_callback(msg, r),
-                10,
-                callback_group=self.cb_group,
-            )
+                robot.teammates_pub = rospy.Publisher(
+                    f"/{ns}/teammates_cloud", PointCloud2, queue_size=5)
             self.robots[ns] = robot
+            robot.plan_sub = rospy.Subscriber(
+                f"/{ns}/plan", Path, lambda msg, r=robot: self.plan_callback(msg, r), queue_size=10)
 
     def _init_ros_io(self) -> None:
-        self.map_sub = self.create_subscription(
-            OccupancyGrid, "/map", self.map_callback, 1, callback_group=self.cb_group
-        )
+        self.map_sub = rospy.Subscriber("/map", OccupancyGrid, self.map_callback, queue_size=1)
         self.cloud_sub = None
         if self.use_3d_gain:
-            cloud_qos = QoSProfile(
-                history=HistoryPolicy.KEEP_LAST,
-                depth=1,
-                reliability=ReliabilityPolicy.BEST_EFFORT,
-                durability=DurabilityPolicy.VOLATILE,
-            )
-            self.cloud_sub = self.create_subscription(
-                PointCloud2,
-                self.octomap_cloud_topic,
-                self.cloud_callback,
-                cloud_qos,
-                callback_group=self.cb_group,
-            )
-
-        self.marker_pub = self.create_publisher(MarkerArray, "/exploration/markers", 10)
-        # Benchmark telemetry topics: per-cycle planning latency (ms) and convergence state
-        self.cycle_ms_pub = self.create_publisher(Float64, "/exploration/cycle_time_ms", 10)
-        self.converged_pub = self.create_publisher(Bool, "/exploration/converged", 10)
-
-        halt_qos = QoSProfile(
-            history=HistoryPolicy.KEEP_LAST,
-            depth=1,
-            reliability=ReliabilityPolicy.RELIABLE,
-            durability=DurabilityPolicy.TRANSIENT_LOCAL,
-        )
-        self.create_subscription(
-            Bool, self.halt_topic, self._on_exploration_halt, halt_qos, callback_group=self.cb_group
-        )
+            self.cloud_sub = rospy.Subscriber(
+                self.octomap_cloud_topic, PointCloud2, self.cloud_callback, queue_size=1,
+                buff_size=16 * 1024 * 1024)
+        self.marker_pub = rospy.Publisher("/exploration/markers", MarkerArray, queue_size=10)
+        self.cycle_ms_pub = rospy.Publisher("/exploration/cycle_time_ms", Float64, queue_size=10)
+        self.converged_pub = rospy.Publisher("/exploration/converged", Bool, queue_size=10)
+        self.halt_sub = rospy.Subscriber(self.halt_topic, Bool, self._on_exploration_halt, queue_size=1)
 
     # ------------------------------------------------------------------
     # Time, map, cloud, and TF helpers
     # ------------------------------------------------------------------
     def get_sim_time_sec(self) -> float:
-        return self.get_clock().now().nanoseconds / 1e9
+        return rospy.get_time()
 
     def map_callback(self, msg: OccupancyGrid) -> None:
         # Keep callback lightweight so heavy distanceTransform / corridor extraction
@@ -592,14 +505,14 @@ class MultiRobotCoordinator(Node):
 
     def _world_to_local_transform(self, robot: RobotTracker) -> Tuple[float, float, float]:
         try:
-            t = self.tf_buffer.lookup_transform(f"{robot.namespace}/map", "world", Time())
+            t = self.tf_buffer.lookup_transform(f"{robot.namespace}/map", "world", rospy.Time(0))
             return (t.transform.translation.x, t.transform.translation.y, quaternion_to_yaw(t.transform.rotation))
         except Exception:
             return se2_inverse((robot.init_x, robot.init_y, robot.init_yaw))
 
     def _local_to_world_transform(self, robot: RobotTracker) -> Tuple[float, float, float]:
         try:
-            t = self.tf_buffer.lookup_transform("world", f"{robot.namespace}/map", Time())
+            t = self.tf_buffer.lookup_transform("world", f"{robot.namespace}/map", rospy.Time(0))
             return (t.transform.translation.x, t.transform.translation.y, quaternion_to_yaw(t.transform.rotation))
         except Exception:
             return (robot.init_x, robot.init_y, robot.init_yaw)
@@ -609,7 +522,7 @@ class MultiRobotCoordinator(Node):
             found = False
             for base_frame in (f"{ns}/base_footprint", f"{ns}/base_link"):
                 try:
-                    t = self.tf_buffer.lookup_transform("world", base_frame, Time())
+                    t = self.tf_buffer.lookup_transform("world", base_frame, rospy.Time(0))
                     nx, ny = t.transform.translation.x, t.transform.translation.y
                     nyaw = quaternion_to_yaw(t.transform.rotation)
                     self._track_pose_jump(robot, nx, ny)
@@ -622,7 +535,7 @@ class MultiRobotCoordinator(Node):
                 continue
             for base_frame in (f"{ns}/base_footprint", f"{ns}/base_link"):
                 try:
-                    t = self.tf_buffer.lookup_transform(f"{ns}/map", base_frame, Time())
+                    t = self.tf_buffer.lookup_transform(f"{ns}/map", base_frame, rospy.Time(0))
                     nx, ny, nyaw = se2_apply(
                         (robot.init_x, robot.init_y, robot.init_yaw),
                         t.transform.translation.x,
@@ -648,7 +561,7 @@ class MultiRobotCoordinator(Node):
             return
         transform = self._local_to_world_transform(robot)
         world_path = Path()
-        world_path.header.stamp = self.get_clock().now().to_msg()
+        world_path.header.stamp = rospy.Time.now()
         world_path.header.frame_id = "world"
         plan_xy: List[Tuple[float, float]] = []
         for p in msg.poses:
@@ -679,7 +592,7 @@ class MultiRobotCoordinator(Node):
             found = False
             for base_frame in (f"{ns}/base_footprint", f"{ns}/base_link"):
                 try:
-                    t = self.tf_buffer.lookup_transform("world", base_frame, Time())
+                    t = self.tf_buffer.lookup_transform("world", base_frame, rospy.Time(0))
                     snap[ns] = (
                         t.transform.translation.x,
                         t.transform.translation.y,
@@ -693,7 +606,7 @@ class MultiRobotCoordinator(Node):
                 continue
             for base_frame in (f"{ns}/base_footprint", f"{ns}/base_link"):
                 try:
-                    t = self.tf_buffer.lookup_transform(f"{ns}/map", base_frame, Time())
+                    t = self.tf_buffer.lookup_transform(f"{ns}/map", base_frame, rospy.Time(0))
                     snap[ns] = se2_apply(
                         (robot.init_x, robot.init_y, robot.init_yaw),
                         t.transform.translation.x,
@@ -718,7 +631,7 @@ class MultiRobotCoordinator(Node):
         # Read TF into a local snapshot rather than mutating robot.world_x/y mid-cycle
         # (prevents invalidating GeodesicCache quantized keys during coordination_cycle).
         poses_world = self._lookup_robot_poses_snapshot()
-        stamp_msg = self.get_clock().now().to_msg()
+        stamp_msg = rospy.Time.now()
         plans_world: Dict[str, List[Tuple[float, float]]] = {}
         for ns, robot in self.robots.items():
             # Only inject genuine recent Nav2 plans (never straight lines through walls)
@@ -743,7 +656,7 @@ class MultiRobotCoordinator(Node):
                 ns, poses_world, plans_world, tf_w2b, self.teammate_cloud_params
             )
             if len(pts) > 0:
-                robot.teammates_pub.publish(pack_xyz32_cloud(pts, "base_footprint", stamp_msg))
+                robot.teammates_pub.publish(pack_xyz32_cloud(pts, f"{robot.namespace}/base_footprint" if self.map_frames_prefixed else "base_footprint", stamp_msg))
 
     # ------------------------------------------------------------------
     # Main coordination cycle
@@ -770,7 +683,6 @@ class MultiRobotCoordinator(Node):
             return
 
         self._check_nav_stack(now)
-        self._check_backup_timeout(now)
         self._last_cycle_time = now
         self.update_robot_poses()
 
@@ -781,7 +693,7 @@ class MultiRobotCoordinator(Node):
                 live_xy = [(r.world_x, r.world_y) for r in self.robots.values()]
                 occ = OccupancyView.from_grid(map_msg, clear_robot_xy=live_xy, clear_radius_m=0.28)
             except Exception as exc:
-                self.get_logger().error(f"Failed to build occupancy view: {exc}")
+                rospy.logerr(f"Failed to build occupancy view: {exc}")
                 return
             self._cached_occ = occ
             self._cached_map_id = id(map_msg)
@@ -839,7 +751,7 @@ class MultiRobotCoordinator(Node):
                     r.visit_recorded_token = r.goal_token
                     visit_msg = self.bookkeeper.record_visit(r.current_goal_world, now)
                     if visit_msg:
-                        self.get_logger().info(f"[{r.namespace}] {visit_msg}")
+                        rospy.loginfo(f"[{r.namespace}] {visit_msg}")
                 idle_robots.append(r)
                 handoff_namespaces.add(r.namespace)
 
@@ -957,7 +869,7 @@ class MultiRobotCoordinator(Node):
 
         self._update_convergence(now, len(clusters), len(residual), residual_raw_gain)
         markers = build_exploration_markers(
-            self.get_clock().now().to_msg(), self.robots, available, ownership, residual
+            rospy.Time.now(), self.robots, available, ownership, residual
         )
         self.marker_pub.publish(markers)
 
@@ -1000,7 +912,7 @@ class MultiRobotCoordinator(Node):
         cooldown_s = float(self.corridor_params.yield_cooldown_s)
         for ns, robot in self.robots.items():
             if robot.yielding_corridor_id is not None and (now - robot.yield_start_time) >= max_yield_s:
-                self.get_logger().info(
+                rospy.loginfo(
                     f"[CorridorMutex] {ns} yield hold on #{robot.yielding_corridor_id} exceeded {max_yield_s:.1f}s; releasing."
                 )
                 robot.yielding_corridor_id = None
@@ -1025,7 +937,7 @@ class MultiRobotCoordinator(Node):
                 or now < robot.yield_cooldown_until
             ):
                 continue
-            self.get_logger().info(
+            rospy.loginfo(
                 f"[CorridorMutex] {ns} yielding narrow segment #{cid} to {owner_ns}"
             )
             self._cancel_robot_goal(robot)
@@ -1443,7 +1355,7 @@ class MultiRobotCoordinator(Node):
             return
         if self._cloud_age(now) > self.voxel_cloud_warn_timeout:
             if not self._cloud_warned:
-                self.get_logger().warning(
+                rospy.logwarn(
                     f"[3D] No OctoMap cloud on {self.octomap_cloud_topic}; degrading to 2D gain."
                 )
                 self._cloud_warned = True
@@ -1478,7 +1390,7 @@ class MultiRobotCoordinator(Node):
                 )
                 rec = np.frombuffer(cloud_msg.data, dtype=dt, count=n)[::stride]
                 return np.column_stack((rec["x"], rec["y"], rec["z"])).astype(np.float64, copy=False)
-        pts = point_cloud2.read_points_numpy(cloud_msg, field_names=("x", "y", "z"), skip_nans=True)
+        pts = list(point_cloud2.read_points(cloud_msg, field_names=("x", "y", "z"), skip_nans=True))
         return np.asarray(pts, dtype=np.float64).reshape(-1, 3)
 
     def _maybe_update_voxel_index(self, now: float, occ: OccupancyView) -> None:
@@ -1491,7 +1403,7 @@ class MultiRobotCoordinator(Node):
         frame = (self._latest_cloud.header.frame_id or "").lstrip("/")
         if frame not in ("world", ""):
             if not self._cloud_frame_warned:
-                self.get_logger().warning(f'OctoMap cloud frame "{frame}" is not "world"; ignoring.')
+                rospy.logwarn(f'OctoMap cloud frame "{frame}" is not "world"; ignoring.')
                 self._cloud_frame_warned = True
             return
         try:
@@ -1499,7 +1411,7 @@ class MultiRobotCoordinator(Node):
             new_index = VoxelColumnIndex.build(pts, occ, self.voxel_params)
         except Exception as exc:
             if now - self._voxel_error_log_time > 10.0:
-                self.get_logger().warning(f"Failed to update voxel index: {exc}")
+                rospy.logwarn(f"Failed to update voxel index: {exc}")
                 self._voxel_error_log_time = now
             return
         new_cols = new_index.new_column_count(self._voxel_prev_keys)
@@ -1532,7 +1444,7 @@ class MultiRobotCoordinator(Node):
         )
         self.converged_pub.publish(Bool(data=bool(state.converged)))
         if state.converged and not self._converged_logged:
-            self.get_logger().info(f"Exploration converged ({state.reason}).")
+            rospy.loginfo(f"Exploration converged ({state.reason}).")
             self._converged_logged = True
         elif not state.converged:
             self._converged_logged = False
@@ -1541,11 +1453,11 @@ class MultiRobotCoordinator(Node):
     # Action dispatch & callbacks
     # ------------------------------------------------------------------
     @staticmethod
-    def _action_ready(client: Optional[ActionClient]) -> bool:
+    def _action_ready(client: Optional[MoveBaseClient]) -> bool:
         if client is None:
             return False
         try:
-            return client.server_is_ready() or bool(client.wait_for_server(timeout_sec=0.0))
+            return client.ready()
         except Exception:
             return False
 
@@ -1574,12 +1486,7 @@ class MultiRobotCoordinator(Node):
             tf_w2l = self._world_to_local_transform(robot)
             yaw_world = self._candidate_yaw(cluster, robot)
             xl, yl, heading_local = se2_apply(tf_w2l, cluster.world_x, cluster.world_y, yaw_world)
-            goal_msg = NavigateToPose.Goal()
-            goal_msg.pose.header.frame_id = "map"
-            goal_msg.pose.header.stamp = self.get_clock().now().to_msg()
-            goal_msg.pose.pose.position.x = xl
-            goal_msg.pose.pose.position.y = yl
-            goal_msg.pose.pose.orientation = yaw_to_quaternion(heading_local)
+            goal = self._navigation_pose(robot, xl, yl, heading_local)
 
             now = self.get_sim_time_sec()
             robot.goal_token += 1
@@ -1605,13 +1512,12 @@ class MultiRobotCoordinator(Node):
 
             self._publish_goal_pose(robot, cluster.world_x, cluster.world_y, yaw_world)
             try:
-                fut = robot.action_client.send_goal_async(goal_msg)
+                self._start_navigation(robot, token, [goal])
             except Exception as exc:
-                self.get_logger().error(f"[{robot.namespace}] send_goal_async error: {exc}")
+                rospy.logerr(f"[{robot.namespace}] move_base goal failed: {exc}")
                 self._record_failure(robot.current_goal_world, robot.current_residual_key)
                 self._reset_robot_nav(robot)
                 return False
-            fut.add_done_callback(lambda f, r=robot, t=token: self._on_goal_response(f, r, t))
             return True
 
     def dispatch_tour(self, robot: RobotTracker, tour: List[object]) -> bool:
@@ -1622,27 +1528,18 @@ class MultiRobotCoordinator(Node):
                 len(tour) >= 2
                 and self.use_through_poses
                 and robot.use_through_poses
-                and self._action_ready(robot.through_client)
+                and self._action_ready(robot.action_client)
             )
             if not use_through:
                 return self.dispatch_goal(robot, tour[0])
 
             tf_w2l = self._world_to_local_transform(robot)
             local_pts = [se2_apply(tf_w2l, c.world_x, c.world_y, self._candidate_yaw(c, robot)) for c in tour]
-            goal_msg = NavigateThroughPoses.Goal()
-            stamp = self.get_clock().now().to_msg()
-            goal_msg.poses.header.frame_id = "map"
-            goal_msg.poses.header.stamp = stamp
+            poses = []
             for i, (xl, yl, yawl) in enumerate(local_pts):
                 if i + 1 < len(local_pts):
                     yawl = math.atan2(local_pts[i + 1][1] - yl, local_pts[i + 1][0] - xl)
-                ps = PoseStamped()
-                ps.header.frame_id = "map"
-                ps.header.stamp = stamp
-                ps.pose.position.x = xl
-                ps.pose.position.y = yl
-                ps.pose.orientation = yaw_to_quaternion(yawl)
-                goal_msg.poses.goals.append(ps)
+                poses.append(self._navigation_pose(robot, xl, yl, yawl))
 
             now = self.get_sim_time_sec()
             robot.goal_token += 1
@@ -1668,16 +1565,12 @@ class MultiRobotCoordinator(Node):
             self._publish_goal_pose(robot, tour[0].world_x, tour[0].world_y, self._candidate_yaw(tour[0], robot))
 
             try:
-                fut = robot.through_client.send_goal_async(
-                    goal_msg,
-                    feedback_callback=lambda m, r=robot, t=token: self._on_tour_feedback(m, r, t),
-                )
+                self._start_navigation(robot, token, poses)
             except Exception as exc:
-                self.get_logger().error(f"[{robot.namespace}] through_poses send error: {exc}")
+                rospy.logerr(f"[{robot.namespace}] move_base tour failed: {exc}")
                 self._record_failure(robot.current_goal_world, robot.current_residual_key)
                 self._reset_robot_nav(robot)
                 return False
-            fut.add_done_callback(lambda f, r=robot, t=token: self._on_goal_response(f, r, t))
             return True
 
     def _publish_goal_pose(self, robot: RobotTracker, gx: float, gy: float, yaw: float) -> None:
@@ -1685,56 +1578,35 @@ class MultiRobotCoordinator(Node):
             return
         gp = PoseStamped()
         gp.header.frame_id = "world"
-        gp.header.stamp = self.get_clock().now().to_msg()
+        gp.header.stamp = rospy.Time.now()
         gp.pose.position.x = gx
         gp.pose.position.y = gy
         gp.pose.position.z = 0.05
         gp.pose.orientation = yaw_to_quaternion(yaw)
         robot.goal_pub.publish(gp)
 
-    def _on_tour_feedback(self, msg, robot: RobotTracker, token: int) -> None:
+    def _navigation_pose(self, robot, x, y, yaw):
+        pose = PoseStamped()
+        pose.header.frame_id = f"{robot.namespace}/map" if self.map_frames_prefixed else "map"
+        pose.pose.position.x = x
+        pose.pose.position.y = y
+        pose.pose.orientation = yaw_to_quaternion(yaw)
+        return pose
+
+    def _start_navigation(self, robot, token, poses):
+        handle = robot.action_client.send(
+            poses, on_waypoint=lambda index: self._on_waypoint(robot, token, index))
+        robot.current_goal_handle = handle
+        robot.state = "NAVIGATING"
+        handle.result.add_done_callback(lambda future: self._on_goal_result(future, robot, token))
+
+    def _on_waypoint(self, robot, token, idx):
         with self._state_lock:
-            if token != robot.goal_token or not robot.active_waypoints_world:
+            if token != robot.goal_token or idx <= robot.current_waypoint_index:
                 return
-            fb = msg.feedback
-            n = len(robot.active_waypoints_world)
-            remaining = int(getattr(fb, "number_of_poses_remaining", n))
-            idx = max(0, min(n - 1, n - remaining))
             robot.current_waypoint_index = idx
             robot.current_goal_world = robot.active_waypoints_world[idx]
-            if idx < len(robot.tour_candidates):
-                robot.current_residual_key = self._residual_key_for(robot.tour_candidates[idx])
-            robot.last_distance_remaining = float(getattr(fb, "distance_remaining", float("nan")))
-
-    def _on_goal_response(self, future, robot: RobotTracker, token: int) -> None:
-        with self._state_lock:
-            if token != robot.goal_token:
-                try:
-                    gh = future.result()
-                    if gh is not None and gh.accepted:
-                        gh.cancel_goal_async()
-                except Exception:
-                    pass
-                return
-            try:
-                gh = future.result()
-            except Exception:
-                self._increment_through_failure(robot)
-                target, key = robot.current_goal_world, robot.current_residual_key
-                self._reset_robot_nav(robot)
-                self._record_failure(target, key)
-                return
-            if not gh.accepted:
-                self._increment_through_failure(robot)
-                target, key = robot.current_goal_world, robot.current_residual_key
-                self._reset_robot_nav(robot)
-                self._record_failure(target, key)
-                return
-            robot.current_goal_handle = gh
-            robot.state = "NAVIGATING"
-            gh.get_result_async().add_done_callback(
-                lambda rf, r=robot, t=token: self._on_goal_result(rf, r, t)
-            )
+            robot.current_residual_key = self._residual_key_for(robot.tour_candidates[idx])
 
     def _on_goal_result(self, future, robot: RobotTracker, token: int) -> None:
         with self._state_lock:
@@ -1749,7 +1621,7 @@ class MultiRobotCoordinator(Node):
                 self._record_failure(target, key)
                 return
 
-            if status == GoalStatus.STATUS_SUCCEEDED:
+            if status == GoalStatus.SUCCEEDED:
                 now_res = self.get_sim_time_sec()
                 msg = check_no_progress_success(
                     robot,
@@ -1761,7 +1633,7 @@ class MultiRobotCoordinator(Node):
                     self.no_progress_limit,
                 )
                 if msg:
-                    self.get_logger().warning(msg)
+                    rospy.logwarn(msg)
                 if (
                     robot.current_residual_key is None
                     and robot.current_goal_world is not None
@@ -1770,7 +1642,7 @@ class MultiRobotCoordinator(Node):
                     robot.visit_recorded_token = robot.goal_token
                     visit_msg = self.bookkeeper.record_visit(robot.current_goal_world, now_res)
                     if visit_msg:
-                        self.get_logger().info(f"[{robot.namespace}] {visit_msg}")
+                        rospy.loginfo(f"[{robot.namespace}] {visit_msg}")
                 for cand in robot.tour_candidates:
                     rkey = self._residual_key_for(cand)
                     if rkey is not None:
@@ -1779,21 +1651,16 @@ class MultiRobotCoordinator(Node):
                 self._reset_robot_nav(robot)
                 return
 
-            if status == GoalStatus.STATUS_CANCELED:
+            if status in (GoalStatus.PREEMPTED, GoalStatus.RECALLED):
                 self._reset_robot_nav(robot)
                 return
 
-            error_msg = getattr(wrapped.result, "error_msg", "")
+            error_msg = wrapped.text
             target, key = robot.current_goal_world, robot.current_residual_key
             self._increment_through_failure(robot)
             self._reset_robot_nav(robot)
             self._record_failure(target, key)
-            if is_out_of_bounds_failure(error_msg):
-                self._start_backup_recovery(robot)
-            elif "failed to create plan" in (error_msg or "").lower():
-                robot.consecutive_stalls += 1
-                if robot.consecutive_stalls >= 2:
-                    self._start_backup_recovery(robot)
+            rospy.logwarn(f"[{robot.namespace}] move_base returned {status}: {error_msg}")
 
     # ------------------------------------------------------------------
     # Supervision, recovery & halt
@@ -1803,7 +1670,7 @@ class MultiRobotCoordinator(Node):
     ) -> None:
         msg = self.bookkeeper.record_failure(target, key)
         if msg:
-            self.get_logger().warning(msg)
+            rospy.logwarn(msg)
 
     def _increment_through_failure(self, robot: RobotTracker) -> None:
         if not robot.tour_uses_through_poses:
@@ -1811,8 +1678,8 @@ class MultiRobotCoordinator(Node):
         robot.through_poses_failures += 1
         if robot.use_through_poses and robot.through_poses_failures >= self.through_poses_fail_limit:
             robot.use_through_poses = False
-            self.get_logger().warning(
-                f"[{robot.namespace}] NavigateThroughPoses failed {robot.through_poses_failures}x; degrading to NavigateToPose."
+            rospy.logwarn(
+                f"[{robot.namespace}] move_base tour failed {robot.through_poses_failures}x; switching to single goals."
             )
 
     def _reset_robot_nav(self, robot: RobotTracker) -> None:
@@ -1834,7 +1701,7 @@ class MultiRobotCoordinator(Node):
         with self._state_lock:
             if robot.current_goal_handle is not None:
                 try:
-                    robot.current_goal_handle.cancel_goal_async()
+                    robot.current_goal_handle.cancel()
                 except Exception:
                     pass
             self._reset_robot_nav(robot)
@@ -1896,14 +1763,6 @@ class MultiRobotCoordinator(Node):
                 # permanently seals off an entire unexplored wing.
                 if target is not None and dist_to_target <= 2.0:
                     self.bookkeeper.blacklist_frontier_point(target[0], target[1])
-                # Only trigger blind backup when actually pinned near an obstacle or stuck
-                # across consecutive goals; on a 1st stall in open clearance, immediately re-plan!
-                tight_clearance = (
-                    occ is not None
-                    and occ.clearance_at_world(robot.world_x, robot.world_y) < 0.32
-                )
-                if robot.consecutive_stalls >= 2 or tight_clearance:
-                    self._start_backup_recovery(robot)
 
     def _check_goal_invalidation(self, occ: OccupancyView, now: float) -> None:
         with self._state_lock:
@@ -1939,6 +1798,7 @@ class MultiRobotCoordinator(Node):
                             and occ.state_at_world(c.world_x, c.world_y) == 0
                         ]
                         if len(suffix) >= 2:
+                            self._cancel_robot_goal(robot)
                             self.dispatch_tour(robot, suffix)
                             robot.rewrite_count = old_rewrites + 1
                         else:
@@ -1947,57 +1807,10 @@ class MultiRobotCoordinator(Node):
                     self._cancel_robot_goal(robot)
                     break
 
-    def _start_backup_recovery(self, robot: RobotTracker) -> None:
-        if self._exploration_halted or not self.backup_recovery_enable or robot.backup_active:
-            return
-        now = self.get_sim_time_sec()
-        if now - robot.backup_last_time < self.backup_cooldown:
-            return
-        if not self._action_ready(robot.backup_client):
-            return
-        goal = BackUp.Goal()
-        goal.target = Point(x=-abs(self.backup_distance), y=0.0, z=0.0)
-        goal.speed = float(self.backup_speed)
-        goal.time_allowance = Duration(seconds=15.0).to_msg()
-        robot.backup_active = True
-        robot.backup_last_time = now
-        robot.backup_count += 1
-        robot.state = "RECOVERING"
-        try:
-            robot.backup_client.send_goal_async(goal).add_done_callback(
-                lambda fut, r=robot: self._on_backup_response(fut, r)
-            )
-        except Exception:
-            self._finish_backup(robot)
-
-    def _on_backup_response(self, future, robot: RobotTracker) -> None:
-        try:
-            gh = future.result()
-        except Exception:
-            self._finish_backup(robot)
-            return
-        if gh is None or not gh.accepted:
-            self._finish_backup(robot)
-            return
-        robot.backup_handle = gh
-        gh.get_result_async().add_done_callback(lambda _f, r=robot: self._finish_backup(r))
-
-    def _finish_backup(self, robot: RobotTracker) -> None:
-        with self._state_lock:
-            robot.backup_handle = None
-            robot.backup_active = False
-            if robot.state == "RECOVERING":
-                robot.state = "IDLE"
-
-    def _check_backup_timeout(self, now: float) -> None:
-        for robot in self.robots.values():
-            if robot.backup_active and now - robot.backup_last_time > 25.0:
-                self._finish_backup(robot)
-
     def _check_nav_stack(self, now: float) -> None:
         all_down = True
         for robot in self.robots.values():
-            ready = self._action_ready(robot.action_client) or self._action_ready(robot.through_client)
+            ready = self._action_ready(robot.action_client)
             if ready:
                 all_down = False
                 if robot.nav_down_since >= 0.0:
@@ -2009,12 +1822,12 @@ class MultiRobotCoordinator(Node):
             outage = now - robot.nav_down_since
             if outage >= self.nav_outage_warn_period and now - robot.nav_warn_time >= self.nav_outage_warn_period:
                 robot.nav_warn_time = now
-                self.get_logger().error(f"[{robot.namespace}] Nav2 action server unreachable for {outage:.0f}s.")
+                rospy.logerr(f"[{robot.namespace}] move_base action server unreachable for {outage:.0f}s.")
         if all_down and not self._nav_outage_all_logged:
             outages = [now - r.nav_down_since for r in self.robots.values() if r.nav_down_since >= 0.0]
             if outages and min(outages) >= self.nav_outage_warn_period:
                 self._nav_outage_all_logged = True
-                self.get_logger().error("CRITICAL: no robot has a Nav2 action server.")
+                rospy.logerr("CRITICAL: no robot has a move_base action server.")
         elif not all_down:
             self._nav_outage_all_logged = False
 
@@ -2022,7 +1835,7 @@ class MultiRobotCoordinator(Node):
         now = self.get_sim_time_sec()
         if now - self._last_starved_log_time >= 10.0:
             self._last_starved_log_time = now
-            self.get_logger().warning(f"[Dispatch] {detail}")
+            rospy.logwarn(f"[Dispatch] {detail}")
 
     def _on_exploration_halt(self, msg: Bool) -> None:
         self._exploration_halted = bool(msg.data)
@@ -2031,28 +1844,15 @@ class MultiRobotCoordinator(Node):
 
     def _stop_all_robots(self) -> None:
         for robot in self.robots.values():
-            if robot.backup_handle is not None:
-                try:
-                    robot.backup_handle.cancel_goal_async()
-                except Exception:
-                    pass
-                self._finish_backup(robot)
             if robot.state != "IDLE" or robot.current_goal_handle is not None:
                 self._cancel_robot_goal(robot)
 
 
-def main(args=None) -> None:
-    rclpy.init(args=args)
+def main():
+    rospy.init_node("multi_robot_coordinator")
     node = MultiRobotCoordinator()
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        node.destroy_node()
-        rclpy.try_shutdown()
+    rospy.on_shutdown(node._stop_all_robots)
+    rospy.spin()
 
 
 if __name__ == "__main__":

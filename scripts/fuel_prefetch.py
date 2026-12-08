@@ -12,8 +12,8 @@ The result is written into the standard gz fuel cache so worlds load offline:
     <cache>/fuel.gazebosim.org/<owner>/models/<name>/<version>/
 
 Usage:
-    fuel_prefetch.py --cache /root/.gz/fuel <fuel model url> [...]
-    fuel_prefetch.py --cache /root/.gz/fuel --list models.txt
+    fuel_prefetch.py --cache /root/.gazebo/fuel <fuel model url> [...]
+    fuel_prefetch.py --cache /root/.gazebo/fuel --list models.txt
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ def install(blob: bytes, dest: str, name: str) -> None:
 
 
 def _link_model_uri_aliases(cache: str, dest: str, name: str) -> None:
-    """Register <cache>/../models/<Alias> symlinks so Gazebo 10 resolves model:// URIs offline."""
+    """Register <cache>/../models/<Alias> symlinks so Gazebo Classic resolves model:// URIs offline."""
     models_dir = os.path.join(os.path.dirname(os.path.abspath(cache)), "models")
     os.makedirs(models_dir, exist_ok=True)
     aliases = {name, name.lower()}
@@ -175,7 +175,7 @@ def prefetch(cache: str, url: str) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--cache", default=os.path.expanduser("~/.gz/fuel"))
+    parser.add_argument("--cache", default=os.path.expanduser("~/.gazebo/fuel"))
     parser.add_argument("--list", help="file with one model url per line")
     parser.add_argument("urls", nargs="*")
     args = parser.parse_args()

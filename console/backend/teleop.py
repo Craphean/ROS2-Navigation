@@ -1,20 +1,11 @@
-"""Manual teleop with a lease, a deadman switch and collision-monitor handover.
-
-Why this is not just ``teleop_twist_keyboard``: the Nav2 chain is
-
-    controller -> cmd_vel_nav -> velocity_smoother -> cmd_vel_smoothed
-               -> collision_monitor -> cmd_vel -> ros_gz_bridge
-
-The smoother publishes zeros at 20 Hz and the collision monitor forwards them
-to ``cmd_vel``.  Publishing teleop directly would race with both.  The gate
-therefore disables the collision monitor for the duration of the lease, then
-publishes ``TwistStamped`` at a fixed 20 Hz with a 300 ms deadman.
-"""
+"""Manual teleoperation with a lease and a 300 ms deadman switch."""
 
 from __future__ import annotations
 
 import asyncio
 import time
+
+import rospy
 from typing import Any
 
 from .config import Settings
@@ -67,9 +58,9 @@ class TeleopGate:
                 status = self.node.store.robots[ns].nav_status
             if status in (1, 2, 3):
                 raise TeleopError("机器人正在执行导航任务，请先取消")
-            ok, message = await self.node.toggle_collision(ns, False)
+            ok, message = await self.node.set_autonomous(ns, False)
             if not ok:
-                raise TeleopError(f"无法关闭碰撞监控：{message}")
+                raise TeleopError(f"无法关闭导航速度转发：{message}")
             self.owner = owner
             self.ns = ns
             self.vx = 0.0
@@ -92,9 +83,9 @@ class TeleopGate:
                         self.node.publish_cmd(ns, 0.0, 0.0)
                         await asyncio.sleep(0.05)
                     # E-stop owns the monitor until it is cleared. Re-arming
-                    # here would let Nav2's last command through again.
+                    # here would let move_base's last command through again.
                     if not self.estopped:
-                        await self.node.toggle_collision(ns, True)
+                        await self.node.set_autonomous(ns, True)
             finally:
                 self.owner = None
                 self.ns = None
@@ -112,16 +103,16 @@ class TeleopGate:
     async def estop(self) -> None:
         """Stop both robots and keep the explorer from sending another goal.
 
-        Publishing zeros on /cmd_vel alone does nothing while Nav2 is running:
-        the collision monitor overwrites them, and the coordinator re-dispatches
+        Publishing zeros on /cmd_vel alone does nothing while move_base is running:
+        the velocity gate overwrites them, and the coordinator re-dispatches
         any robot that becomes idle within one cycle. Drop the lease without
-        re-enabling the monitor, halt the coordinator, cancel every Nav2 action,
+        re-enabling the monitor, halt the coordinator, cancel every move_base action,
         and hold zero velocity until clear_estop.
         """
         self.estopped = True
         self.vx = self.wz = 0.0
         self.last_cmd = 0.0
-        # release() would turn the collision monitor back on. Just drop the lease.
+        # release() would turn the velocity gate back on. Just drop the lease.
         self.owner = None
         self.ns = None
         self.node.set_exploration_halt(True)
@@ -133,8 +124,8 @@ class TeleopGate:
         )
 
     async def _silence(self, ns: str) -> None:
-        await self.node.toggle_collision(ns, False)
-        # Zeros have to land after the monitor stops forwarding Nav2.
+        await self.node.set_autonomous(ns, False)
+        # Zeros have to land after the monitor stops forwarding move_base.
         for _ in range(5):
             self.node.publish_cmd(ns, 0.0, 0.0)
             await asyncio.sleep(0.02)
@@ -146,13 +137,13 @@ class TeleopGate:
             ok = False
             message = ""
             for _ in range(3):
-                ok, message = await self.node.toggle_collision(ns, True)
+                ok, message = await self.node.set_autonomous(ns, True)
                 if ok:
                     break
                 await asyncio.sleep(0.2)
             if not ok:
-                self.node.get_logger().error(
-                    f"[{ns}] collision monitor stayed off after estop clear: {message}"
+                rospy.logerr(
+                    f"[{ns}] velocity gate stayed off after estop clear: {message}"
                 )
 
     # ------------------------------------------------------------------

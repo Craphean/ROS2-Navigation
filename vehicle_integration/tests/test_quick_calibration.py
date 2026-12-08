@@ -82,11 +82,11 @@ env -0
             if 'CAV_QUICK_PROBE' in env:
                 Path(env['CAV_QUICK_PROBE']).write_text(json.dumps(p))
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)), \
-                patch.dict(os.environ, dict(settings, ROS2_SETUP=__file__), clear=True), \
+                patch.dict(os.environ, settings, clear=True), \
                 patch.object(start_team.subprocess, 'run', side_effect=worker), \
                 patch.object(start_team, 'supervise') as launch:
             self.assertEqual(start_team.run('--quick'), 0)
-        edge, team, _, controller = launch.call_args.args
+        edge, team, controller = launch.call_args.args
         self.assertEqual(edge[1]['PATH_OUTPUT'], '/PlanedPath')
         self.assertEqual(float(team[1]['LIDAR_Z']), 1.24)
         self.assertEqual(team[0][-1], 'team')

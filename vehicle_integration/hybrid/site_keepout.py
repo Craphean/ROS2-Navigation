@@ -113,11 +113,11 @@ def write_mask(directory, robot, policy_data, start, dims, costmap_res):
 def matches_mask(msg, expected):
     info = msg.info
     p, q = info.origin.position, info.origin.orientation
-    return (msg.header.frame_id == 'map' and (info.width,info.height) == (expected['width'],expected['height'])
+    return (msg.header.frame_id in ('map', expected.get('frame_id', 'map')) and (info.width,info.height) == (expected['width'],expected['height'])
             and math.isclose(info.resolution, expected['resolution'], rel_tol=1.e-6)
             and np.allclose([p.x,p.y,p.z,q.x,q.y,q.z,q.w], expected['origin']+[0.,0.,0.,0.,1.],
                             atol=1.e-6,rtol=0.)
-            and hashlib.sha256(bytes(memoryview(msg.data))).hexdigest() == expected['sha256'])
+            and hashlib.sha256(np.asarray(msg.data, dtype=np.int8).tobytes()).hexdigest() == expected['sha256'])
 
 
 class MaskReadiness:
@@ -131,7 +131,7 @@ class MaskReadiness:
 
     def mask(self, robot, msg):
         if matches_mask(msg, self.expected[robot]):
-            self.maps[robot] = np.frombuffer(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+            self.maps[robot] = np.asarray(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
         else:
             self.maps.pop(robot, None)
 

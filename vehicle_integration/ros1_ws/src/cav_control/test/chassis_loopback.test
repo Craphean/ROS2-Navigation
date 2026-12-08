@@ -1,6 +1,5 @@
 <launch>
-  <env name="CAV_LINK_DIR" value="/tmp/$(anon cav_loopback_link)"/>
-  <include file="$(find cav_control)/launch/nav2_vehicle.launch">
+  <include file="$(find cav_control)/launch/vehicle.launch">
     <arg name="state_topic" value="/cav_loopback/state"/>
     <arg name="control_topic" value="/cav_loopback/control"/>
     <arg name="driver_node" value="/loopback_driver"/>

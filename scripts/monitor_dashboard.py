@@ -7,7 +7,7 @@ A 100% PASSIVE OBSERVER designed for debugging autonomous exploration.
 
 KEY FEATURES:
   - ZERO intrusion: Does NOT publish commands, does NOT alter any navigation/auction logic.
-  - Read-only subscriber: Only listens to ROS 2 topics and parses coordinator logs.
+  - Read-only subscriber: Only listens to ROS Noetic topics and parses coordinator logs.
   - PERMANENT INCIDENT RETENTION: Critical events like CANCEL, TIMEOUT, FAILED,
     STALL, and BLACKLIST stay permanently on the dashboard across refreshes so the
     user never misses why a robot stopped!
@@ -78,7 +78,7 @@ class RobotState:
         self.angular_vel: float = 0.0
         self.goal_x: Optional[float] = None
         self.goal_y: Optional[float] = None
-        self.action_status: int = 0  # action_msgs/GoalStatus code
+        self.action_status: int = 0  # actionlib_msgs/GoalStatus code
         self.action_status_text: str = "IDLE"
         # Latest status per action source: (header_stamp, goal_stamp, status).
         # ``status is None`` means that source published an empty status list.
@@ -95,7 +95,7 @@ class RobotState:
 
 
 class TelemetryCollector:
-    """Passively collects data from ROS 2 topics and tails coordinator logs."""
+    """Passively collects data from ROS Noetic topics and tails coordinator logs."""
     def __init__(self, namespaces: List[str], log_file: str):
         self.namespaces = namespaces
         self.log_file = log_file
@@ -136,7 +136,7 @@ class TelemetryCollector:
         self.log_thread = threading.Thread(target=self._log_reader_loop, daemon=True)
         self.log_thread.start()
 
-        # Background ROS 2 listener thread
+        # Background ROS Noetic listener thread
         self.ros_thread = threading.Thread(target=self._ros_listener_loop, daemon=True)
         self.ros_thread.start()
 
@@ -283,12 +283,10 @@ class TelemetryCollector:
                 time.sleep(1.0)
 
     def _ros_listener_loop(self):
-        """Pure read-only ROS 2 subscriber."""
+        """Pure read-only ROS Noetic subscriber."""
         try:
-            import rclpy
-            from rclpy.executors import SingleThreadedExecutor
-            from rclpy.node import Node
-            from action_msgs.msg import GoalStatusArray
+            import rospy
+            from actionlib_msgs.msg import GoalStatusArray
             from geometry_msgs.msg import PoseStamped
             from nav_msgs.msg import OccupancyGrid, Odometry
             from visualization_msgs.msg import MarkerArray
@@ -296,21 +294,12 @@ class TelemetryCollector:
             return
 
         try:
-            rclpy.init()
+            rospy.init_node('exploration_dashboard_observer', disable_signals=True)
             self.ros_available = True
         except Exception:
             return
 
-        node = Node('exploration_dashboard_observer')
-
         def safe_callback(cb):
-            """Keep one malformed message from killing the whole listener.
-
-            rclpy's executor lets callback exceptions escape ``spin()``; the
-            thread then exits silently, freezing pose/status telemetry at its
-            startup values (which used to show both robots as stalled at 0,0
-            even while Nav2 was driving them).
-            """
             def wrapped(msg):
                 try:
                     cb(msg)
@@ -331,9 +320,7 @@ class TelemetryCollector:
                 self.candidate_frontiers = cand_count
                 self.assigned_goals = assign_count
 
-        node.create_subscription(
-            MarkerArray, '/exploration/markers', safe_callback(markers_cb), 10
-        )
+        rospy.Subscriber('/exploration/markers', MarkerArray, safe_callback(markers_cb), queue_size=10)
 
         # 2. Subscriber: /map
         def map_cb(msg: OccupancyGrid):
@@ -349,9 +336,7 @@ class TelemetryCollector:
                 self.map_width = msg.info.width
                 self.map_height = msg.info.height
 
-        node.create_subscription(
-            OccupancyGrid, '/map', safe_callback(map_cb), 1
-        )
+        rospy.Subscriber('/map', OccupancyGrid, safe_callback(map_cb), queue_size=1)
 
         # 3. Subscribers for each robot
         for ns in self.namespaces:
@@ -375,9 +360,7 @@ class TelemetryCollector:
                         r.yaw = math.atan2(siny_cosp, cosy_cosp)
                 return odom_cb
 
-            node.create_subscription(
-                Odometry, f'/{ns}/odom', safe_callback(make_odom_cb(ns)), 10
-            )
+            rospy.Subscriber(f'/{ns}/odom', Odometry, safe_callback(make_odom_cb(ns)), queue_size=10)
 
             # Goal pose (coordinator visualization topic; `goal_pose` is a
             # reserved Nav2 input and must not be used here).
@@ -390,12 +373,7 @@ class TelemetryCollector:
                             r.goal_y = msg.pose.position.y
                 return goal_cb
 
-            node.create_subscription(
-                PoseStamped,
-                f'/{ns}/exploration_goal',
-                safe_callback(make_goal_cb(ns)),
-                10,
-            )
+            rospy.Subscriber(f'/{ns}/exploration_goal', PoseStamped, safe_callback(make_goal_cb(ns)), queue_size=10)
 
             # Action status.  Both NavigateToPose and NavigateThroughPoses
             # servers publish independently; merge them without letting an
@@ -409,9 +387,6 @@ class TelemetryCollector:
                         if not r:
                             return
 
-                        # ROS 2's action_msgs/GoalStatusArray has no header
-                        # (unlike ROS 1's actionlib_msgs), so age the source
-                        # by its goal stamp and fall back to wall time.
                         if not msg.status_list:
                             now_stamp = time.time()
                             r.status_by_source[source] = (
@@ -419,14 +394,12 @@ class TelemetryCollector:
                             )
                         else:
                             latest = msg.status_list[-1]
-                            goal_stamp = (
-                                latest.goal_info.stamp.sec
-                                + latest.goal_info.stamp.nanosec * 1e-9
-                            )
+                            goal_stamp = latest.goal_id.stamp.to_sec()
+                            status = {0: 1, 1: 2, 2: 5, 3: 4, 4: 6, 5: 6, 6: 3, 7: 3, 8: 5, 9: 6}.get(latest.status, 0)
                             if goal_stamp <= 0.0:
                                 goal_stamp = time.time()
                             r.status_by_source[source] = (
-                                goal_stamp, goal_stamp, int(latest.status)
+                                goal_stamp, goal_stamp, status
                             )
 
                         active = [
@@ -492,30 +465,10 @@ class TelemetryCollector:
                             r.goal_y = None
                 return status_cb
 
-            node.create_subscription(
-                GoalStatusArray,
-                f'/{ns}/navigate_to_pose/_action/status',
-                safe_callback(make_status_cb(ns, 'to_pose')),
-                10,
-            )
-            node.create_subscription(
-                GoalStatusArray,
-                f'/{ns}/navigate_through_poses/_action/status',
-                safe_callback(make_status_cb(ns, 'through_poses')),
-                10,
-            )
+            rospy.Subscriber(f'/{ns}/move_base/status', GoalStatusArray,
+                             safe_callback(make_status_cb(ns, 'move_base')), queue_size=10)
 
-        executor = SingleThreadedExecutor()
-        executor.add_node(node)
-        try:
-            executor.spin()
-        except Exception:
-            # ExternalShutdownException during Ctrl-C is expected; only
-            # report exceptions that happen while the context is healthy.
-            if rclpy.ok():
-                traceback.print_exc()
-        finally:
-            node.destroy_node()
+        rospy.spin()
 
     def update_stall_diagnostics(self):
         """Passively compute stall state and append persistent warning if motionless >= 5s."""
@@ -583,11 +536,11 @@ def render_dashboard(collector: TelemetryCollector):
     # 1. Header Box
     out.append(f"{BOLD}{FG_BRIGHT_CYAN}╔{'═'*84}╗{RESET}")
     out.append(
-        f"{BOLD}{FG_BRIGHT_CYAN}║{FG_BRIGHT_WHITE}  🔍 ROS 2 EXPLORATION & ROBOT TELEMETRY MONITOR (READ-ONLY DEBUGGER)             {FG_BRIGHT_CYAN}║{RESET}"
+        f"{BOLD}{FG_BRIGHT_CYAN}║{FG_BRIGHT_WHITE}  🔍 ROS Noetic EXPLORATION & ROBOT TELEMETRY MONITOR (READ-ONLY DEBUGGER)             {FG_BRIGHT_CYAN}║{RESET}"
     )
     ros_tag = f"{FG_GREEN}Active{RESET}" if collector.ros_available else f"{FG_YELLOW}Log Tail Mode{RESET}"
     out.append(
-        f"{BOLD}{FG_BRIGHT_CYAN}║{RESET}  {DIM}Time: {now_dt} | ROS 2 Listener: {ros_tag} | Targets: {', '.join(collector.namespaces)}{RESET}{' '*(25-len(', '.join(collector.namespaces)))}{BOLD}{FG_BRIGHT_CYAN}║{RESET}"
+        f"{BOLD}{FG_BRIGHT_CYAN}║{RESET}  {DIM}Time: {now_dt} | ROS Noetic Listener: {ros_tag} | Targets: {', '.join(collector.namespaces)}{RESET}{' '*(25-len(', '.join(collector.namespaces)))}{BOLD}{FG_BRIGHT_CYAN}║{RESET}"
     )
     out.append(f"{BOLD}{FG_BRIGHT_CYAN}╚{'═'*84}╝{RESET}\n")
 

@@ -20,14 +20,9 @@ Usage:
 import math
 
 import numpy as np
-import rclpy
-from rclpy.duration import Duration
-from rclpy.executors import ExternalShutdownException
-from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
-from rclpy.time import Time
+import rospy
 from sensor_msgs.msg import PointCloud2
-from sensor_msgs_py import point_cloud2
+from sensor_msgs import point_cloud2
 from std_msgs.msg import Header
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -82,35 +77,31 @@ def quat_to_matrix(x: float, y: float, z: float, w: float) -> np.ndarray:
     )
 
 
-class PointCloudMerger(Node):
+class PointCloudMerger:
     def __init__(self) -> None:
-        super().__init__("merge_pointclouds")
-
-        if not self.has_parameter("use_sim_time"):
-            self.declare_parameter("use_sim_time", True)
 
         self.robots = list(
-            self.declare_parameter("robots", ["robot1", "robot2"]).value
+            rospy.get_param("~robots", ["robot1", "robot2"])
         )
         self.world_frame = str(
-            self.declare_parameter("world_frame", "world").value
+            rospy.get_param("~world_frame", "world")
         )
-        self.voxel_size = float(self.declare_parameter("voxel_size", 0.02).value)
+        self.voxel_size = float(rospy.get_param("~voxel_size", 0.02))
         self.publish_rate = float(
-            self.declare_parameter("publish_rate", 3.0).value
+            rospy.get_param("~publish_rate", 3.0)
         )
-        self.min_z = float(self.declare_parameter("min_z", 0.05).value)
+        self.min_z = float(rospy.get_param("~min_z", 0.05))
         # 3.0 m keeps ceilings and the top of tall walls for the PCD archive
         # (a house interior is routinely 2.4-2.8 m).  octomap_server applies
         # its own 2.0 m clip from config/octomap_params.yaml, so navigation and
         # the coordinator's voxel index are unaffected by this wider range.
-        self.max_z = float(self.declare_parameter("max_z", 3.0).value)
-        self.min_range = float(self.declare_parameter("min_range", 0.1).value)
-        self.max_range = float(self.declare_parameter("max_range", 12.0).value)
-        self.tf_timeout = float(self.declare_parameter("tf_timeout", 0.1).value)
+        self.max_z = float(rospy.get_param("~max_z", 3.0))
+        self.min_range = float(rospy.get_param("~min_range", 0.1))
+        self.max_range = float(rospy.get_param("~max_range", 12.0))
+        self.tf_timeout = float(rospy.get_param("~tf_timeout", 0.1))
         # Latest-TF fallback is only safe for a few milliseconds of stamp skew.
         # A stalled bridge otherwise paints the old scan at the new pose.
-        self.max_tf_skew = float(self.declare_parameter("max_tf_skew", 0.15).value)
+        self.max_tf_skew = float(rospy.get_param("~max_tf_skew", 0.15))
         self._accepted_pose: dict[str, tuple[float, float, float]] = {}
 
         # Vehicle self-reflection box filter in sensor frame (base_scan)
@@ -120,19 +111,19 @@ class PointCloudMerger(Node):
         # Points inside this bounding box and below the sensor (z <= footprint_z_max)
         # are robot self-reflections and should be rejected.
         self.footprint_x_min = float(
-            self.declare_parameter("footprint_x_min", -0.22).value
+            rospy.get_param("~footprint_x_min", -0.22)
         )
         self.footprint_x_max = float(
-            self.declare_parameter("footprint_x_max", 0.22).value
+            rospy.get_param("~footprint_x_max", 0.22)
         )
         self.footprint_y_min = float(
-            self.declare_parameter("footprint_y_min", -0.18).value
+            rospy.get_param("~footprint_y_min", -0.18)
         )
         self.footprint_y_max = float(
-            self.declare_parameter("footprint_y_max", 0.18).value
+            rospy.get_param("~footprint_y_max", 0.18)
         )
         self.footprint_z_max = float(
-            self.declare_parameter("footprint_z_max", 0.05).value
+            rospy.get_param("~footprint_z_max", 0.05)
         )
 
         if self.publish_rate <= 0.0:
@@ -140,33 +131,26 @@ class PointCloudMerger(Node):
         if self.voxel_size <= 0.0:
             self.voxel_size = 0.02
 
-        self.tf_buffer = Buffer(cache_time=Duration(seconds=30.0))
-        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.tf_buffer = Buffer(cache_time=rospy.Duration(30.0))
+        self.tf_listener = TransformListener(self.tf_buffer)
 
         self.latest = {robot: None for robot in self.robots}
         self.cloud_subscriptions = []
         for robot in self.robots:
             topic = f"/{robot}/points"
             self.cloud_subscriptions.append(
-                self.create_subscription(
-                    PointCloud2,
-                    topic,
-                    lambda msg, r=robot: self.cloud_callback(r, msg),
-                    qos_profile_sensor_data,
-                )
+                rospy.Subscriber(topic, PointCloud2, lambda msg, r=robot: self.cloud_callback(r, msg), queue_size=1, buff_size=16 * 1024 * 1024)
             )
-            self.get_logger().info(f"Subscribing to {topic}")
+            rospy.loginfo(f"Subscribing to {topic}")
 
-        self.publisher = self.create_publisher(PointCloud2, "/points_merged", 5)
-        self.timer = self.create_timer(1.0 / self.publish_rate, self.publish_merged)
+        self.publisher = rospy.Publisher("/points_merged", PointCloud2, queue_size=5)
+        self.timer = rospy.Timer(rospy.Duration(1.0 / self.publish_rate), lambda _event: (self.publish_merged)())
 
-        self.get_logger().info(
-            f"Merging {self.robots} into {self.world_frame}; "
+        rospy.loginfo(f"Merging {self.robots} into {self.world_frame}; "
             f"voxel={self.voxel_size:.3f} m, rate={self.publish_rate:.1f} Hz, "
             f"box_filter=[x: ({self.footprint_x_min}, {self.footprint_x_max}), "
             f"y: ({self.footprint_y_min}, {self.footprint_y_max}), "
-            f"z<={self.footprint_z_max}]"
-        )
+            f"z<={self.footprint_z_max}]")
 
     def cloud_callback(self, robot: str, msg: PointCloud2) -> None:
         self.latest[robot] = msg
@@ -211,8 +195,8 @@ class PointCloudMerger(Node):
             return None, source_frame
 
         stamp = msg.header.stamp
-        has_stamp = bool(stamp.sec or stamp.nanosec)
-        lookup_stamp = Time.from_msg(stamp) if has_stamp else Time()
+        has_stamp = bool(stamp.secs or stamp.nsecs)
+        lookup_stamp = stamp if has_stamp else rospy.Time(0)
         transform = None
         last_error = None
         used_latest = False
@@ -221,7 +205,7 @@ class PointCloudMerger(Node):
                 self.world_frame,
                 source_frame,
                 lookup_stamp,
-                timeout=Duration(seconds=self.tf_timeout),
+                timeout=rospy.Duration(self.tf_timeout),
             )
         except TransformException as exc:
             last_error = exc
@@ -232,30 +216,24 @@ class PointCloudMerger(Node):
                 transform = self.tf_buffer.lookup_transform(
                     self.world_frame,
                     source_frame,
-                    Time(clock_type=lookup_stamp.clock_type),
-                    timeout=Duration(seconds=0.0),
+                    rospy.Time(0),
+                    timeout=rospy.Duration(0.0),
                 )
                 used_latest = True
             except TransformException as exc:
                 last_error = exc
         if transform is None:
-            self.get_logger().warning(
-                f"TF {self.world_frame} -> {source_frame} unavailable: {last_error}",
-                throttle_duration_sec=5.0,
-            )
+            rospy.logwarn_throttle(5.0, f"TF {self.world_frame} -> {source_frame} unavailable: {last_error}")
             return None, source_frame
 
-        cloud_sec = float(stamp.sec) + float(stamp.nanosec) * 1e-9
+        cloud_sec = float(stamp.secs) + float(stamp.nsecs) * 1e-9
         if used_latest and has_stamp:
             tf_stamp = transform.header.stamp
-            tf_sec = float(tf_stamp.sec) + float(tf_stamp.nanosec) * 1e-9
+            tf_sec = float(tf_stamp.secs) + float(tf_stamp.nsecs) * 1e-9
             skew = abs(tf_sec - cloud_sec)
             if skew > self.max_tf_skew:
-                self.get_logger().warning(
-                    f"{robot}: dropping cloud, TF is {skew:.2f}s from the scan "
-                    f"(clock stall). Inserting it would ghost the walls.",
-                    throttle_duration_sec=2.0,
-                )
+                rospy.logwarn_throttle(2.0, f"{robot}: dropping cloud, TF is {skew:.2f}s from the scan "
+                    f"(clock stall). Inserting it would ghost the walls.")
                 return None, source_frame
 
         t = transform.transform.translation
@@ -264,11 +242,8 @@ class PointCloudMerger(Node):
             if prev is not None:
                 dist = float(math.hypot(t.x - prev[1], t.y - prev[2]))
                 if pose_is_discontinuous(cloud_sec - prev[0], dist):
-                    self.get_logger().warning(
-                        f"{robot}: dropping cloud, pose jumped {dist:.2f} m "
-                        f"in {cloud_sec - prev[0]:.2f}s",
-                        throttle_duration_sec=2.0,
-                    )
+                    rospy.logwarn_throttle(2.0, f"{robot}: dropping cloud, pose jumped {dist:.2f} m "
+                        f"in {cloud_sec - prev[0]:.2f}s")
                     return None, source_frame
             self._accepted_pose[robot] = (cloud_sec, float(t.x), float(t.y))
 
@@ -314,27 +289,18 @@ class PointCloudMerger(Node):
             return
 
         header = Header()
-        header.stamp = self.get_clock().now().to_msg()
+        header.stamp = rospy.Time.now()
         header.frame_id = self.world_frame
         cloud = point_cloud2.create_cloud_xyz32(header, points)
         self.publisher.publish(cloud)
 
-        self.get_logger().debug(
-            f"Published {len(points)} points in {self.world_frame}"
-        )
+        rospy.logdebug(f"Published {len(points)} points in {self.world_frame}")
 
 
-def main(args=None) -> None:
-    rclpy.init(args=args)
+def main():
+    rospy.init_node("merge_pointclouds")
     node = PointCloudMerger()
-    try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
-    finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    rospy.spin()
 
 
 if __name__ == "__main__":
