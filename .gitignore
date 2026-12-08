@@ -29,3 +29,4 @@ src/hier_explore_bench/hier_explore_bench/plot_paper_figs.py
 
 /devel/
 .catkin_tools/
+/vehicle_integration/vehicle.env

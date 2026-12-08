@@ -4,7 +4,7 @@ cd "$KIT"
 source "$KIT/../scripts/noetic_env.sh"
 if [[ -n "${CAR_SETUP:-}" && -r "$CAR_SETUP" ]]; then source "$CAR_SETUP"; fi
 if [[ ! -r "$KIT/ros1_ws/devel/setup.bash" ]]; then
-    echo "Build the vehicle workspace with ./vehicle.sh build first" >&2
+    echo '缺少实车工作区，请先运行 bash vehicle_field.sh build。' >&2
     exit 2
 fi
 source "$KIT/ros1_ws/devel/setup.bash"
@@ -20,10 +20,41 @@ case "$1" in
         exec /usr/bin/python3 bridge/ros1_hybrid.py "/VehicleState:=$STATE_TOPIC" \
             "/robot1/cav/PlanedPath:=$PATH_OUTPUT" "_max_speed:=$SPEED" "_max_angle:=$MAX_ANGLE" \
             "_ref_x:=$REF_X" "_ref_y:=$REF_Y" ;;
-    team)
+    team|verify)
         args=(--mode hybrid --scene "$SCENE" --scan-range "$SCAN_RANGE")
         if [[ -n "${SITE_REFERENCE:-}" ]]; then args+=(--site-reference "$SITE_REFERENCE"); fi
         if [[ "${CAV_HYBRID_MANUAL:-}" == 1 ]]; then args+=(--manual); fi
+        if [[ "$1" == verify ]]; then
+            args+=(--check-launch)
+            /usr/bin/python3 - <<'PYVERIFY'
+import sys
+from roslib.packages import find_node
+
+nodes = {
+    'gmapping': ('slam_gmapping',),
+    'move_base': ('move_base',),
+    'map_server': ('map_server',),
+    'se2_map_merge': ('se2_map_merge_node',),
+    'hier_explore_bringup': ('virtual_robot.py', 'team_gate.py'),
+}
+from rospkg import ResourceNotFound
+
+missing = []
+for package, names in nodes.items():
+    for name in names:
+        try:
+            if find_node(package, name):
+                continue
+        except ResourceNotFound:
+            pass
+        missing.append(f'{package}/{name}')
+if missing:
+    sys.exit('找不到可执行节点 ' + '、'.join(missing) +
+             '。安装 README 中的依赖后运行 bash vehicle_field.sh build。')
+PYVERIFY
+            rospack find teb_local_planner >/dev/null
+            /usr/bin/python3 -c 'from cav_msgs.msg import VehicleState, PlanedPath'
+        fi
         exec /usr/bin/python3 hybrid/noetic_team.py "${args[@]}" ;;
     *) exit 2 ;;
 esac

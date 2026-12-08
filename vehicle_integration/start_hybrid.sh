@@ -21,7 +21,7 @@ if [[ -f "$settings" ]]; then
   source "$settings"
   set +a
 elif [[ "$1" != --check-inputs || -n "${2:-}" ]]; then
-  echo '首次配置：cp vehicle.env.example vehicle.env，然后填写车体、雷达安装参数和 SCENE。见 一键双车.md' >&2
+  echo '找不到指定的实车配置。运行 bash vehicle_field.sh setup 生成 vehicle.env。' >&2
   exit 2
 fi
 exec /usr/bin/python3 hybrid/start_team.py "$1"

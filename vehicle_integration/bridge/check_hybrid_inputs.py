@@ -26,6 +26,15 @@ def check():
     print('cav_msgs/PlanedPath 与课程订阅端定义一致，MD5 ' + PlanedPath._md5sum, flush=True)
     if rospy.get_param('/use_sim_time', False):
         raise ValueError('现场运行需要 /use_sim_time=false')
+    if os.environ.get('CAV_CHECK_PREVIEW') == '1':
+        code, reason, graph = rospy.get_master().getSystemState()
+        if code != 1:
+            raise ValueError(reason)
+        pubs = dict(graph[0])
+        for topic in ('/robot1/cav/PlanedPath', '/robot1/scan', '/robot1/odom',
+                      '/robot1/cav/cmd_vel', '/robot2/scan', '/team/status', '/map'):
+            if pubs.get(topic):
+                raise ValueError(f'预览话题 {topic} 已由 {pubs[topic]} 发布，请先停止旧导航进程。')
     if os.environ.get('CAV_HYBRID_AUTO') == '1':
         output, driver = os.environ['CONTROL_TOPIC'], os.environ['DRIVER_NODE']
         code, reason, graph = rospy.get_master().getSystemState()
@@ -79,4 +88,7 @@ def check():
 
 
 if __name__ == '__main__':
-    check()
+    try:
+        check()
+    except (OSError, ValueError, rospy.ROSException) as exc:
+        sys.exit(f'实车输入检查失败：{exc}')

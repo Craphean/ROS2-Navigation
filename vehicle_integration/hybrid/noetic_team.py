@@ -145,14 +145,17 @@ def main():
     cli.add_argument('--scan-range', type=float, default=12.)
     cli.add_argument('--manual', action='store_true')
     cli.add_argument('--cloud', action='store_true')
+    cli.add_argument('--check-launch', action='store_true',
+                     help='Generate the launch graph and list its nodes without starting them')
     args = cli.parse_args()
     if not math.isfinite(args.scan_range) or not .5 < args.scan_range:
         cli.error('--scan-range must exceed 0.5 m')
     if args.cloud and args.mode != 'simulation':
         cli.error('--cloud requires two virtual robots')
-    import rospy
-    if rospy.get_param('/use_sim_time', False):
-        cli.error('This ROS master uses simulation time. Start a wall-clock ROS master for the CAV stack.')
+    if not args.check_launch:
+        import rospy
+        if rospy.get_param('/use_sim_time', False):
+            cli.error('This ROS master uses simulation time. Start a wall-clock ROS master for the CAV stack.')
     if args.mode == 'simulation' and args.scene is None:
         args.scene = HERE / 'example_scene.json'
     with tempfile.TemporaryDirectory(prefix='cav-noetic-') as directory:
@@ -160,6 +163,8 @@ def main():
         launch = runtime / 'team.launch'
         launch.write_bytes(tostring(graph(args, runtime), encoding='utf-8'))
         try:
+            if args.check_launch:
+                return subprocess.call(['roslaunch', '--nodes', str(launch)])
             return subprocess.call(['roslaunch', str(launch)])
         except KeyboardInterrupt:
             return 130
