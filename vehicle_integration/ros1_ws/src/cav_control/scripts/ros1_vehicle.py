@@ -9,7 +9,7 @@ import rospy
 from cav_msgs.msg import PlanedPath, Point, VehicleState
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from link import fresh, host_monotonic
+from link import MAX_AGE, fresh, host_monotonic
 from motion import local_arc, local_pose, rear_axle
 from geometry_msgs.msg import TransformStamped, TwistStamped
 from nav_msgs.msg import Odometry
@@ -18,6 +18,9 @@ import tf2_ros
 
 
 class VehicleBridge:
+    heading_sample = None
+    yaw_rate_from_heading = False
+
     def __init__(self):
         self.lock = threading.Lock()
         self.state = None
@@ -25,6 +28,7 @@ class VehicleBridge:
         self.closed = False
         self.origin = None
         self.last_state = 0.
+        self.yaw_rate_from_heading = rospy.get_param('~yaw_rate_from_heading', False)
         self.publish_odom = rospy.get_param('~publish_odom', False)
         self.odom = rospy.Publisher('/robot1/odom', Odometry, queue_size=1) if self.publish_odom else None
         self.tf = tf2_ros.TransformBroadcaster() if self.publish_odom else None
@@ -44,24 +48,35 @@ class VehicleBridge:
         self.sub = rospy.Subscriber('/VehicleState', VehicleState, self.receive, queue_size=1)
 
     def receive(self, msg):
-        if math.isfinite(msg.heading):
-            msg.x, msg.y, msg.speed_x, msg.speed_y = rear_axle(
-                msg.x, msg.y, msg.heading, msg.speed_x, msg.speed_y, msg.yaw_rate, self.ref_x, self.ref_y)
-            msg.heading = math.remainder(msg.heading, 2 * math.pi)
-        data = (msg.timestamp, msg.x, msg.y, msg.heading, msg.speed_x, msg.speed_y,
-                msg.yaw_rate, msg.wheelbase)
-        valid = (all(map(math.isfinite, data)) and msg.wheelbase > 0
-                 and fresh(msg.timestamp, rospy.get_time()))
+        valid = (all(map(math.isfinite, (msg.timestamp, msg.x, msg.y, msg.heading, msg.speed_x,
+                                        msg.speed_y, msg.yaw_rate, msg.wheelbase)))
+                 and msg.wheelbase > 0 and fresh(msg.timestamp, rospy.get_time()))
         with self.lock:
             if self.closed:
                 return
-            if valid and msg.timestamp <= self.last_state:
+            if not valid:
+                self.state = self.heading_sample = None
                 return
-            self.state = (host_monotonic(), data) if valid else None
-            if valid:
-                self.normalized.publish(msg)
-                self.last_state = msg.timestamp
-                self.publish_feedback(data)
+            if msg.timestamp <= self.last_state:
+                return
+            if self.yaw_rate_from_heading:
+                # The YHS localization driver fills angular velocity with zero.
+                # Differentiate wrapped headings only across consecutive samples.
+                if self.heading_sample is not None:
+                    previous_stamp, previous_heading = self.heading_sample
+                    dt = msg.timestamp - previous_stamp
+                    if .001 <= dt <= MAX_AGE:
+                        msg.yaw_rate = math.remainder(msg.heading - previous_heading, 2 * math.pi) / dt
+                self.heading_sample = (msg.timestamp, msg.heading)
+            msg.x, msg.y, msg.speed_x, msg.speed_y = rear_axle(
+                msg.x, msg.y, msg.heading, msg.speed_x, msg.speed_y, msg.yaw_rate, self.ref_x, self.ref_y)
+            msg.heading = math.remainder(msg.heading, 2 * math.pi)
+            data = (msg.timestamp, msg.x, msg.y, msg.heading, msg.speed_x, msg.speed_y,
+                    msg.yaw_rate, msg.wheelbase)
+            self.state = (host_monotonic(), data)
+            self.normalized.publish(msg)
+            self.last_state = msg.timestamp
+            self.publish_feedback(data)
 
     def receive_command(self, msg):
         twist = msg.twist

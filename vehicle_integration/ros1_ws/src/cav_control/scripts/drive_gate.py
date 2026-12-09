@@ -197,7 +197,11 @@ class DriveGate:
                 if now >= self.trial_until or math.dist(self.trial_origin, (state.x, state.y)) >= .8:
                     self.disarm('short trial limit reached')
                 elif abs(self.preview[0].steering_cmd_front_wheel) > .22:
-                    self.disarm('short trial steering limit exceeded')
+                    command = self.preview[0]
+                    self.disarm('short trial steering limit exceeded: requested {:.3f} rad at {:.3f} m/s, '
+                                'vehicle speed {:.3f} m/s and steering {:.3f} rad'.format(
+                                    command.steering_cmd_front_wheel, command.speed_cmd, state.speed_x,
+                                    state.steer_state_front_wheel))
             if self.interlock:
                 if self.armed and not self.interlock.peer_live():
                     self.disarm('team navigation lost readiness')

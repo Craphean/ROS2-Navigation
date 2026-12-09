@@ -80,6 +80,7 @@ class Gateway(unittest.TestCase):
     def test_move_stop_disconnect(self):
         self.vehicle.publish_feedback.assert_called_once()
         self.assertFalse(self.tick().Go)
+
         self.command(.25, .05)
         self.assertTrue(self.tick().Go)
         self.command(0., 0.)
@@ -89,6 +90,18 @@ class Gateway(unittest.TestCase):
         self.assertTrue(self.tick().Go)
         self.vehicle.command = (self.vehicle.command[0] - .4, *self.vehicle.command[1:])
         self.assertFalse(self.tick().Go)
+
+    def test_yhs_heading_feedback_wraps_and_updates_rear_axle_velocity(self):
+        self.vehicle.yaw_rate_from_heading = True
+        self.vehicle.ref_x = .35
+        start = time.time() - .15
+        data = dict(x=0., y=0., speed_x=.2, speed_y=0., yaw_rate=0., wheelbase=.85)
+        self.vehicle.last_state = 0.
+        self.vehicle.receive(types.SimpleNamespace(**data, timestamp=start, heading=math.pi-.01))
+        self.vehicle.receive(types.SimpleNamespace(**data, timestamp=start+.1, heading=-math.pi+.01))
+        msg = self.vehicle.normalized.publish.call_args.args[0]
+        self.assertAlmostEqual(msg.yaw_rate, .2, places=5)
+        self.assertAlmostEqual(msg.speed_y, -.07, places=5)
 
     def test_course_path_payload(self):
         self.command(.25, -.05)

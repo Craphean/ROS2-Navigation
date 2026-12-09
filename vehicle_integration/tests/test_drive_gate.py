@@ -40,6 +40,7 @@ class ChassisGate(unittest.TestCase):
         gate.pub.get_num_connections.return_value = 1
         self.ros = ros
         self.s = NS(timestamp=105., x=0., y=0., heading=0., speed_x=0., speed_y=0., yaw_rate=0.,
+                    steer_state_front_wheel=0.,
                     wheelbase=1., gear_pos=4, vehicle_mode=1, vehicle_bug_code=0, by_wire_enabled=True,
                     brake_driver=False, throttle_driver=False, brake_override=False, throttle_override=False,
                     steer_override=False, brake_timeout=False, throttle_timeout=False, steer_timeout=False)

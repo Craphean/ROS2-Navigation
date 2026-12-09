@@ -46,6 +46,7 @@ def main():
     laser.transform.rotation.w = 1.
     static.sendTransform(laser)
     rospy.set_param('~publish_odom', True)
+    rospy.set_param('~yaw_rate_from_heading', os.getenv('DRIVER_NODE') == '/cav_bywire_fr')
 
     def receive(msg):
         if msg.header.frame_id.lstrip('/') != os.environ['LIDAR_FRAME'].lstrip('/'):
