@@ -74,16 +74,15 @@ def graph(args, runtime):
     if team:
         for robot in robots:
             Scene.read(str(scene), robot)
-    site = args.site_reference
-    policy = 'reviewed'
-    if data.get('model') == 'bag_observation_2d':
-        site = site or scene.parent
-        policy = 'bag_observed_floor'
+    bag_scene = data.get('model') == 'bag_observation_2d'
+    # A reconstruction from sensor data is the virtual world's geometry,
+    # not a surveyed restriction on either robot's navigation.
+    site = None if bag_scene else args.site_reference
     if data.get('model') == 'reviewed_site_2d' and not site:
         raise ValueError('Reviewed site requires the matching SITE_REFERENCE')
     if site and args.cloud:
         raise ValueError('The reviewed site uses 2D scan simulation')
-    site_data = read_policy(site.resolve(), data, policy) if site else None
+    site_data = read_policy(site.resolve(), data, 'reviewed') if site else None
     expected = {}
 
     launch = Element('launch')
@@ -95,7 +94,10 @@ def graph(args, runtime):
             node(group, 'hier_explore_bringup', 'virtual_robot.py', 'virtual_vehicle',
                  {**dimensions, 'scene': str(scene), 'scan_range': args.scan_range,
                   'enable_3d': args.cloud}, required='true')
-        maps = 'navigation_map' if site else ('shared_map' if team else 'map')
+        # In a bag scene each planner uses its own live SLAM map. The merged
+        # map still serves team coordination, without giving the real robot
+        # traversability evidence synthesized by its virtual teammate.
+        maps = 'navigation_map' if site else ('map' if bag_scene or not team else 'shared_map')
         vehicle_config = runtime / (ns + '_vehicle.yaml')
         vehicle_config.write_text(yaml.safe_dump(vehicle_profile(dimensions, bool(site))))
         if site:
@@ -120,7 +122,7 @@ def graph(args, runtime):
     node(launch, 'se2_map_merge', 'se2_map_merge_node', 'se2_map_merge', {
         **config('se2_map_merge_params'), **initial, 'robot_namespaces': list(robots),
         'shared_frames_prefixed': True, 'publish_per_robot_shared_map': True,
-        'relay_namespaced_tf': False, 'enable_online_alignment': not bool(site),
+        'relay_namespaced_tf': False, 'enable_online_alignment': not (site or bag_scene),
     }, required='true')
     if args.cloud and not live:
         node(launch, 'hier_explore_bringup', 'team_world.py', 'team_cloud',
@@ -130,7 +132,7 @@ def graph(args, runtime):
     mask_contract = ''
     if expected:
         target = runtime / 'site_masks.json'
-        target.write_text(json.dumps({'policy': policy, 'masks': expected}))
+        target.write_text(json.dumps({'policy': 'reviewed', 'masks': expected}))
         mask_contract = str(target)
     node(launch, 'hier_explore_bringup', 'team_gate.py', 'team_gate', {
         'course': str(ROOT), 'scene': str(scene), 'site_masks': mask_contract,
