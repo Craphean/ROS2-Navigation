@@ -109,6 +109,8 @@ def graph(args, runtime):
         node(group, 'gmapping', 'slam_gmapping', 'slam_gmapping',
              {'map_frame': ns + '/map', 'base_frame': ns + '/base_footprint',
               'odom_frame': ns + '/odom', 'map_update_interval': 1.,
+              # Process a scan before the team freshness check's 0.6 m limit.
+              'linearUpdate': .3, 'angularUpdate': .2, 'temporalUpdate': 2.,
               'maxUrange': min(args.scan_range - .5, 10.), 'delta': .05,
               'xmin': -8., 'ymin': -8., 'xmax': 8., 'ymax': 8.})
         include(group, PACKAGE / 'launch/move_base.launch', robot=ns, map_topic=maps,
