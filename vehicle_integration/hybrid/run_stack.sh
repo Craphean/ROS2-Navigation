@@ -2,13 +2,13 @@
 set -eo pipefail
 cd "$KIT"
 source "$KIT/../scripts/noetic_env.sh"
-if [[ -n "${CAR_SETUP:-}" && -r "$CAR_SETUP" ]]; then source "$CAR_SETUP"; fi
+if [[ -n "${CAR_SETUP:-}" && -r "$CAR_SETUP" ]]; then source "$CAR_SETUP" --extend; fi
 if [[ ! -r "$KIT/ros1_ws/devel/setup.bash" ]]; then
     echo '缺少实车工作区，请先运行 bash vehicle_field.sh build。' >&2
     exit 2
 fi
-source "$KIT/ros1_ws/devel/setup.bash"
-# Load both workspaces. The vehicle workspace may have been built independently.
+# Keep the vendor messages when loading the two independently built workspaces.
+source "$KIT/ros1_ws/devel/setup.bash" --extend
 source "$KIT/../devel/setup.bash" --extend
 case "$1" in
     controller)
