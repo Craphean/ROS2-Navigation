@@ -11,7 +11,8 @@
     <remap from="cmd_vel" to="$(arg cmd_topic)"/>
     <remap from="move_base/NavfnROS/plan" to="plan"/>
     <param name="base_global_planner" value="navfn/NavfnROS"/>
-    <param name="base_local_planner" value="dwa_local_planner/DWAPlannerROS"/>
+    <param if="$(eval arg('vehicle_config') == '')"
+           name="base_local_planner" value="dwa_local_planner/DWAPlannerROS"/>
     <param name="planner_frequency" value="1.0"/>
     <param name="controller_frequency" value="10.0"/>
     <param name="recovery_behavior_enabled" value="$(arg recovery)"/>
