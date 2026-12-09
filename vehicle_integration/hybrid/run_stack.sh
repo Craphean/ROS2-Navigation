@@ -17,6 +17,9 @@ fi
 source "$KIT/ros1_ws/devel/setup.bash" --extend
 source "$KIT/../devel/setup.bash" --extend
 case "$1" in
+    record)
+        shift
+        exec rosbag record "$@" ;;
     controller)
         exec roslaunch cav_control vehicle.launch vehicle_bridge:=false \
             "control_topic:=$CONTROL_TOPIC" "driver_node:=$DRIVER_NODE" "state_topic:=$STATE_TOPIC" \

@@ -27,12 +27,54 @@ def stop_group(pid, sig):
         pass
 
 
-def supervise(edge, team, controller=None):
-    children = []
+def start_trial_recording(directory, env):
+    parent = Path(directory).expanduser().resolve(strict=True)
+    run = Path(tempfile.mkdtemp(prefix=time.strftime('trial-%Y%m%d-%H%M%S-'), dir=parent))
+    topics = list(dict.fromkeys([
+        env['STATE_TOPIC'], env['CLOUD_TOPIC'], env['CONTROL_TOPIC'],
+        env.get('YHS_FEEDBACK_TOPIC') or '/ctrl_fb',
+        '/tf', '/tf_static', '/team/status', '/robot1/scan', '/robot2/scan',
+        '/robot1/odom', '/robot2/odom', '/robot1/plan', '/robot2/plan',
+        '/robot1/move_base/goal', '/robot2/move_base/goal',
+        '/robot1/cav/nav_cmd_vel', '/robot1/cav/cmd_vel',
+        '/robot1/cav/VehicleState', '/robot1/cav/control_preview', '/robot1/cav/PlanedPath',
+    ]))
+    values = {key: env[key] for key in (*MEASURES, 'SCAN_RANGE', 'SCAN_LOW', 'SCAN_HIGH',
+                                       'SCENE', 'SITE_REFERENCE', 'DRIVER_NODE',
+                                       'STATE_TOPIC', 'CLOUD_TOPIC', 'CONTROL_TOPIC') if key in env}
+    (run / 'settings.json').write_text(json.dumps(values, indent=2) + '\n', encoding='utf-8')
+    if 'SCENE' in values:
+        (run / 'scene.json').write_bytes(Path(values['SCENE']).read_bytes())
+    bag = run / 'trial.bag'
+    recorder = subprocess.Popen(WORKER + ['record', '-O', str(bag), *topics],
+                                env=env, start_new_session=True)
     try:
+        deadline = time.monotonic() + 5.
+        while recorder.poll() is None and time.monotonic() < deadline:
+            if bag.with_suffix('.bag.active').is_file():
+                print('短程试跑录包：' + str(bag), flush=True)
+                return recorder
+            time.sleep(.05)
+        raise RuntimeError('录包没有就绪，控制器未启动：' + str(bag))
+    except BaseException:
+        stop_group(recorder.pid, signal.SIGINT)
+        try:
+            recorder.wait(timeout=5.)
+        except subprocess.TimeoutExpired:
+            stop_group(recorder.pid, signal.SIGKILL)
+            recorder.wait()
+        raise
+
+
+def supervise(edge, team, controller=None, record_directory=None):
+    children = []
+    recorder = None
+    try:
+        if record_directory:
+            recorder = start_trial_recording(record_directory, {**edge[1], 'SCENE': team[1]['SCENE']})
         for cmd, env in ([edge, controller, team] if controller else [edge, team]):
             children.append(subprocess.Popen(cmd, env=env, start_new_session=True))
-        while all(child.poll() is None for child in children):
+        while all(child.poll() is None for child in children) and (recorder is None or recorder.poll() is None):
             time.sleep(.1)
         raise RuntimeError('一个实验进程已退出，请查看上方首条错误；本轮双车实验已停止。')
     finally:
@@ -47,6 +89,14 @@ def supervise(edge, team, controller=None):
         for child in children:
             stop_group(child.pid, signal.SIGKILL)
             child.wait()
+        if recorder is not None:
+            stop_group(recorder.pid, signal.SIGINT)
+            try:
+                recorder.wait(timeout=8.)
+            except subprocess.TimeoutExpired:
+                stop_group(recorder.pid, signal.SIGKILL)
+                recorder.wait()
+                print('录包未能正常结束，请检查 .bag.active 文件。', file=sys.stderr)
 
 
 def run(mode):
@@ -141,7 +191,9 @@ def run(mode):
             if mode == '--auto':
                 controller = (WORKER + ['controller'], one)
                 print('自动驾驶已选择。双车 ready 后由现场人员静止解锁，解锁前协调器等待。', flush=True)
-            supervise((WORKER + ['edge'], one), team, controller)
+            record_directory = (os.getenv('CAV_FIELD_BAG_DIR') if controller and
+                                os.getenv('CAV_FIELD_TRIAL') == '1' else None)
+            supervise((WORKER + ['edge'], one), team, controller, record_directory)
     return 0
 
 
