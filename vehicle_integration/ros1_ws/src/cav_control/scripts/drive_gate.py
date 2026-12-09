@@ -21,8 +21,15 @@ class DriveGate:
     yhs_feedback_required = False
     can_received = None
     can_speed = 0.
+    shift_state = None
+    shift_can = None
+    shift_until = 0.
+    trial = False
+    trial_origin = None
+    trial_until = 0.
     def __init__(self):
         self.interlock = TeamInterlock.for_autodrive('chassis-armed')
+        self.trial = self.interlock is not None and os.environ.get('CAV_FIELD_TRIAL') == '1'
         self.lock = threading.Lock()
         self.armed = False
         self.state = self.preview = None
@@ -46,16 +53,22 @@ class DriveGate:
             rospy.Subscriber(os.environ.get('YHS_FEEDBACK_TOPIC') or '/ctrl_fb', ctrl_fb,
                              self.can_cb, queue_size=1, tcp_nodelay=True)
         rospy.Service('~arm', SetBool, self.arm)
+        if self.yhs_feedback_required and self.interlock:
+            rospy.Service('~select_drive', SetBool, self.select_drive)
 
     @staticmethod
-    def state_ok(m):
-        return (m.by_wire_enabled and m.vehicle_mode == 1 and m.gear_pos == 4
+    def healthy(m):
+        return (m.by_wire_enabled and m.vehicle_mode == 1
                 and m.vehicle_bug_code == 0 and m.wheelbase > 0
                 and all(map(math.isfinite, (m.speed_x, m.speed_y, m.x, m.y, m.heading,
                                             m.yaw_rate, m.wheelbase)))
                 and not any((m.brake_override, m.steer_override, m.throttle_override,
                              m.brake_driver, m.throttle_driver,
                              m.brake_timeout, m.steer_timeout, m.throttle_timeout)))
+
+    @classmethod
+    def state_ok(cls, m):
+        return cls.healthy(m) and m.gear_pos == 4
 
     def preview_ok(self, m):
         return (m.bywire_control_enable == 1 and 0 <= m.speed_cmd <= self.max_speed
@@ -76,7 +89,13 @@ class DriveGate:
         return sample is not None and fresh(sample[0].timestamp, wall) and fresh(sample[1], now)
 
     def state_cb(self, msg):
-        self.store('state', msg, self.state_ok(msg))
+        ok = self.healthy(msg)
+        self.store('state', msg, ok and msg.gear_pos == 4)
+        now, wall = time.monotonic(), rospy.get_time()
+        with self.lock:
+            self.shift_state = ((msg, now) if ok and msg.gear_pos in (1, 4)
+                                and abs(msg.speed_x) <= .01 and abs(msg.speed_y) <= .01
+                                and fresh(msg.timestamp, wall) else None)
 
     def preview_cb(self, msg):
         self.store('preview', msg, self.preview_ok(msg))
@@ -85,10 +104,13 @@ class DriveGate:
         # This driver republishes cached CAN fields on each localization callback.
         # ctrl_fb itself is emitted only for a checksum-valid chassis feedback frame.
         now = time.monotonic()
-        valid = (msg._connection_header.get('callerid') == self.driver_node
-                 and msg.ctrl_fb_mode == 0 and msg.ctrl_fb_gear == 4
-                 and math.isfinite(msg.ctrl_fb_velocity) and math.isfinite(msg.ctrl_fb_steering))
+        healthy = (msg._connection_header.get('callerid') == self.driver_node
+                   and msg.ctrl_fb_mode == 0 and math.isfinite(msg.ctrl_fb_velocity)
+                   and math.isfinite(msg.ctrl_fb_steering))
+        valid = healthy and msg.ctrl_fb_gear == 4
         with self.lock:
+            self.shift_can = (now if healthy and msg.ctrl_fb_gear in (1, 4)
+                              and abs(msg.ctrl_fb_velocity) <= .01 else None)
             if self.armed and (not valid or not self.can_fresh(now)):
                 self.disarm('YHS chassis feedback lost or no longer in autonomous drive')
             self.can_received = now if valid else None
@@ -99,6 +121,7 @@ class DriveGate:
                 (self.can_received is not None and fresh(self.can_received, now)))
 
     def disarm(self, reason):
+        self.shift_until = 0.
         if self.armed:
             if self.interlock:
                 self.interlock.signal(False)
@@ -117,6 +140,24 @@ class DriveGate:
         return (self.pub.get_num_connections() > 0
                 and set(dict(pubs).get(topic, [])) == {rospy.get_name()}
                 and self.driver_node in dict(subs).get(topic, []))
+
+    def shift_ready(self, wall, now):
+        return (self.interlock and self.interlock.peer_live() and not self.run_ended
+                and self.current(self.shift_state, wall, now)
+                and self.shift_can is not None and fresh(self.shift_can, now))
+
+    def select_drive(self, request):
+        if request.data and not self.graph_ok():
+            return SetBoolResponse(False, 'Check the sole chassis command publisher')
+        with self.lock:
+            if not request.data:
+                self.shift_until = 0.
+                return SetBoolResponse(True, 'Drive selection canceled')
+            now, wall = time.monotonic(), rospy.get_time()
+            if self.armed or not self.shift_ready(wall, now):
+                return SetBoolResponse(False, 'Need ready navigation and fresh stationary auto feedback in P or D')
+            self.shift_until = now + 5.
+            return SetBoolResponse(True, 'Requesting D at zero speed for up to five seconds')
 
     def arm(self, request):
         if request.data:
@@ -138,6 +179,10 @@ class DriveGate:
                 return SetBoolResponse(False, 'Wait for ready navigation; restart the experiment after a disarm')
             if abs(self.state[0].speed_y) > .01 or abs(self.state[0].speed_x) > .01 or self.preview[0].speed_cmd != 0:
                 return SetBoolResponse(False, 'Stand still and cancel the existing navigation goal first')
+            self.shift_until = 0.
+            if self.trial:
+                self.trial_origin = (self.state[0].x, self.state[0].y)
+                self.trial_until = now + 10.
             self.armed = True
             return SetBoolResponse(True, 'armed')
 
@@ -147,6 +192,12 @@ class DriveGate:
             if self.armed and (not self.can_fresh(now) or not all(
                     self.current(s, wall, now) for s in (self.state, self.preview))):
                 self.disarm('state or preview timed out')
+            if self.armed and self.trial:
+                state = self.state[0]
+                if now >= self.trial_until or math.dist(self.trial_origin, (state.x, state.y)) >= .8:
+                    self.disarm('short trial limit reached')
+                elif abs(self.preview[0].steering_cmd_front_wheel) > .22:
+                    self.disarm('short trial steering limit exceeded')
             if self.interlock:
                 if self.armed and not self.interlock.peer_live():
                     self.disarm('team navigation lost readiness')
@@ -161,6 +212,15 @@ class DriveGate:
                 msg.speed_cmd = src.speed_cmd
                 msg.steering_cmd_front_wheel = src.steering_cmd_front_wheel
                 msg.gear_cmd = src.gear_cmd
+                if self.trial and msg.speed_cmd == 0.:
+                    msg.gear_cmd = 4
+                    msg.steering_cmd_front_wheel = 0.
+            elif self.shift_until > 0.:
+                if now < self.shift_until and self.shift_ready(wall, now) and self.graph_ok():
+                    msg.bywire_control_enable = 1
+                    msg.gear_cmd = 4
+                else:
+                    self.shift_until = 0.
             self.pub.publish(msg)
 
 

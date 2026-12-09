@@ -95,7 +95,7 @@ def run(mode):
         raise ValueError('SCENE 需要指定场地 JSON 文件')
     site = os.getenv('SITE_REFERENCE')
     two = {**common, **geometry, **scan, 'SCENE': str(scene)}
-    if mode == 'preview':
+    if mode == 'preview' or (mode == '--auto' and os.getenv('CAV_FIELD_TRIAL') == '1'):
         two['CAV_HYBRID_MANUAL'] = '1'
     if site:
         site = Path(site).expanduser().resolve(strict=True)

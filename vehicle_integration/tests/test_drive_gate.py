@@ -129,3 +129,35 @@ class ChassisGate(unittest.TestCase):
         self.assertTrue(self.arm())
         self.g.preview_cb(NS(**{**vars(self.p), 'speed_cmd': float('nan')}))
         self.assertFalse(self.g.armed)
+
+    def test_stationary_drive_selection_does_not_arm(self):
+        from team_interlock import TeamInterlock
+        with tempfile.TemporaryDirectory() as tmp:
+            self.g.interlock = TeamInterlock('chassis-armed', tmp)
+            nav = TeamInterlock('navigation-ready', tmp)
+            nav.signal(True)
+            self.g.yhs_feedback_required = True
+            parked = NS(**{**vars(self.s), 'gear_pos': 1})
+            feedback = NS(_connection_header={'callerid': '/can_driver'}, ctrl_fb_mode=0,
+                          ctrl_fb_gear=1, ctrl_fb_velocity=0., ctrl_fb_steering=0.)
+            self.g.state_cb(parked)
+            self.g.can_cb(feedback)
+            self.assertFalse(self.arm())
+            self.assertTrue(self.g.select_drive(NS(data=True)).success)
+            shifted = self.output()
+            self.assertEqual((shifted.gear_cmd, shifted.speed_cmd, shifted.steering_cmd_front_wheel),
+                             (4, 0., 0.))
+            self.assertFalse(self.g.armed)
+            self.assertFalse(nav.peer_live())
+            self.g.can_cb(NS(**{**vars(feedback), 'ctrl_fb_velocity': .02}))
+            self.assertEqual(self.output().gear_cmd, 0)
+            self.assertFalse(self.g.select_drive(NS(data=True)).success)
+
+    def test_short_trial_rejects_turn_before_publishing(self):
+        self.g.trial = True
+        self.assertTrue(self.arm())
+        self.g.preview_cb(NS(**{**vars(self.p), 'speed_cmd': .15,
+                               'steering_cmd_front_wheel': .23, 'timestamp': 105.01}))
+        msg = self.output()
+        self.assertEqual((msg.speed_cmd, msg.bywire_control_enable), (0., 0))
+        self.assertFalse(self.g.armed)

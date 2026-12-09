@@ -3,6 +3,7 @@
 import copy
 import json
 import math
+import os
 import threading
 
 import numpy as np
@@ -42,6 +43,7 @@ class TeamGate:
         if self.sync.require_cav:
             rospy.Subscriber('/robot1/cav/state_feedback', Header, self.cav_state, queue_size=1)
         self.interlock = TeamInterlock.for_autodrive('navigation-ready')
+        self.short_trial = self.interlock is not None and not self.explore and os.getenv('CAV_FIELD_TRIAL') == '1'
         self.proc = None
         self.ever_ready = False
         self.failed_at = None
@@ -203,7 +205,8 @@ class TeamGate:
             return
         cmd = self.zero()
         with self.lock:
-            armed = not self.interlock or (self.proc is not None and self.interlock.peer_live())
+            armed = not self.interlock or (
+                (self.proc is not None or self.short_trial) and self.interlock.peer_live())
             limit = self.scan_clearance.get(robot, 0.)
             if (armed and self.failure is None and self.sync.allow_command(stamp_s(cmd), self.now_s())
                     and (velocity.linear.x <= 0. or limit >= self.approach)):
