@@ -37,6 +37,10 @@ def vehicle_profile(dimensions, keepout):
         'base_local_planner': 'teb_local_planner/TebLocalPlannerROS',
         'TebLocalPlannerROS': {
             'max_vel_x': dimensions['max_speed'], 'max_vel_x_backwards': .01,
+            'penalty_epsilon': .005,
+            # The Noetic build can stall initializing alternative paths on a
+            # live costmap. Optimize the global path with a single TEB instead.
+            'enable_homotopy_class_planning': False,
             'max_vel_theta': min(.7, dimensions['max_speed'] / radius),
             'acc_lim_x': .35, 'acc_lim_theta': .4, 'min_turning_radius': radius,
             'wheelbase': dimensions['wheelbase'], 'cmd_angle_instead_rotvel': False,
