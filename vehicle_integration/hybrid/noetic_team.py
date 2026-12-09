@@ -19,10 +19,13 @@ from sim_core import Scene
 HERE = Path(__file__).resolve().parent
 
 
-def vehicle_profile(dimensions, keepout):
+def vehicle_profile(dimensions, keepout, short_trial=False):
     front, rear, half_width = (dimensions[k] for k in ('front', 'rear', 'half_width'))
     footprint = [[front, half_width], [-rear, half_width], [-rear, -half_width], [front, -half_width]]
-    radius = dimensions['wheelbase'] / math.tan(dimensions['max_angle'])
+    # Leave margin below drive_gate's independent 0.22 rad trial cutoff.
+    # Other modes still plan with the vehicle's configured steering limit.
+    steering = min(dimensions['max_angle'], .18) if short_trial else dimensions['max_angle']
+    radius = dimensions['wheelbase'] / math.tan(steering)
     costmap = {'footprint': footprint, 'footprint_padding': dimensions['stop_margin']}
     local = {**costmap, 'width': 9., 'height': 9.}
     if keepout:
@@ -101,7 +104,8 @@ def graph(args, runtime):
         # traversability evidence synthesized by its virtual teammate.
         maps = 'navigation_map' if site or bag_scene else ('shared_map' if team else 'map')
         vehicle_config = runtime / (ns + '_vehicle.yaml')
-        vehicle_config.write_text(yaml.safe_dump(vehicle_profile(dimensions, bool(site))))
+        vehicle_config.write_text(yaml.safe_dump(vehicle_profile(
+            dimensions, bool(site), short_trial=os.getenv('CAV_FIELD_TRIAL') == '1')))
         if site:
             mask, expected[ns] = write_mask(runtime, ns, site_data, data[ns], dimensions, .05)
             expected[ns]['frame_id'] = ns + '/map'
