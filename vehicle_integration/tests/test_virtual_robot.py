@@ -76,6 +76,11 @@ class VirtualVehicleTests(unittest.TestCase):
         rays = beam_directions([0., -math.pi/2], [0.])
         self.assertEqual(list(lidar.ranges((0.,0.,math.pi/2), rays)), [math.inf, 2.])
 
+    def test_lidar_mount_rotates_with_vehicle(self):
+        lidar = Lidar(scene(boxes=[[2.,-1.,3.,1.,1.]]), .35, 4., offset=(.2, -.95))
+        rays = beam_directions([-math.pi/2], [0.])
+        self.assertAlmostEqual(lidar.ranges((0., 0., math.pi/2), rays)[0], 1.05)
+
 
 if __name__ == '__main__':
     unittest.main()

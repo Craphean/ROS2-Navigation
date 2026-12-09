@@ -87,12 +87,14 @@ def graph(args, runtime):
 
     launch = Element('launch')
     dimensions = geometry(live)
+    lidar_offset = ({'lidar_x': float(os.environ.get('LIDAR_X', '0')),
+                     'lidar_y': float(os.environ.get('LIDAR_Y', '0'))} if live else {})
     for ns in robots:
         group = SubElement(launch, 'group', ns=ns)
         virtual = not live or ns == 'robot2'
         if virtual:
             node(group, 'hier_explore_bringup', 'virtual_robot.py', 'virtual_vehicle',
-                 {**dimensions, 'scene': str(scene), 'scan_range': args.scan_range,
+                 {**dimensions, **lidar_offset, 'scene': str(scene), 'scan_range': args.scan_range,
                   'enable_3d': args.cloud}, required='true')
         # In a bag scene each planner uses its own live SLAM map. The merged
         # map still serves team coordination, without giving the real robot

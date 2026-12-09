@@ -26,7 +26,8 @@ class VirtualRobot:
                              for name, default in vars(Vehicle()).items()})
         self.model = Simulator(scene, vehicle, rospy.Time.now().to_nsec() * 1e-9)
         self.lidar = Lidar(scene, rospy.get_param('~lidar_z', getattr(scene, 'lidar_z', 0.35)),
-                           rospy.get_param('~scan_range', 12.0))
+                           rospy.get_param('~scan_range', 12.0),
+                           (rospy.get_param('~lidar_x', 0.), rospy.get_param('~lidar_y', 0.)))
         self.azimuths = np.linspace(-math.pi, math.pi, 360, endpoint=False)
         self.flat_rays = beam_directions(self.azimuths, [0.])
         self.cloud_rays = beam_directions(self.azimuths, np.radians(np.linspace(-15., 15., 16)))
@@ -45,7 +46,7 @@ class VirtualRobot:
         stamp = rospy.Time.now()
         self.static_tf.publish(TFMessage(transforms=[
             self.transform(stamp, 'base_footprint', 'base_link', 0., 0., 0., 0.),
-            self.transform(stamp, 'base_link', 'base_scan', 0., 0., self.lidar.height, 0.)]))
+            self.transform(stamp, 'base_link', 'base_scan', *self.lidar.offset, self.lidar.height, 0.)]))
         rospy.Subscriber('cav/cmd_vel', TwistStamped, self.on_command, queue_size=1)
         self.timer = rospy.Timer(rospy.Duration(.02), lambda _event: self.tick())
 

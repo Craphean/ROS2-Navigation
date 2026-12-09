@@ -156,10 +156,11 @@ def beam_directions(azimuths, elevations):
 
 class Lidar:
     """Intersect rays with box faces, finite-height perimeter walls and the floor."""
-    def __init__(self, scene, height, max_range):
+    def __init__(self, scene, height, max_range, offset=(0., 0.)):
         if not all(math.isfinite(v) and v > 0.05 for v in (height, max_range)):
             raise ValueError('Invalid sensor height or range')
         self.height, self.max_range = height, max_range
+        self.offset = _vector(offset, 2, 'lidar offset')
         self.site = scene if isinstance(scene, SiteScene) else None
         if self.site is not None:
             if not math.isclose(height, self.site.lidar_z, abs_tol=1.e-9):
@@ -171,10 +172,12 @@ class Lidar:
             (x0, y0, x1, y0, scene.wall_height), (x0, y1, x1, y1, scene.wall_height))
 
     def ranges(self, pose, directions):
-        if self.site is not None:
-            return self.site.ranges(pose, directions, self.max_range)
         x, y, yaw = pose
         c, s = math.cos(yaw), math.sin(yaw)
+        dx, dy = self.offset
+        x, y = x + c * dx - s * dy, y + s * dx + c * dy
+        if self.site is not None:
+            return self.site.ranges((x, y, yaw), directions, self.max_range)
         dx, dy, dz = directions.T
         world = (c * dx - s * dy, s * dx + c * dy, dz)
         origin = (x, y, self.height)
