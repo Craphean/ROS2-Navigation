@@ -60,6 +60,7 @@ class TeamGate:
 
         self.site = None
         self.site_policy = None
+        self.observed_body = rospy.get_param('~observed_body', [])
         expectation = rospy.get_param('~site_masks', '')
         if expectation:
             from site_keepout import MaskReadiness
@@ -72,6 +73,10 @@ class TeamGate:
                 self.subscribers.append(rospy.Subscriber(
                     f'/{robot}/keepout_filter_mask', OccupancyGrid,
                     lambda msg, r=robot: self.site.mask(r, msg), queue_size=1))
+        elif self.observed_body:
+            for robot in ROBOTS:
+                self.nav_maps[robot] = rospy.Publisher(
+                    f'/{robot}/navigation_map', OccupancyGrid, queue_size=1, latch=True)
         self.status = rospy.Publisher('/team/status', String, queue_size=1, latch=True)
         rospy.Subscriber('/map', OccupancyGrid, lambda m: self.map_seen('world', m), queue_size=1)
         for robot in ROBOTS:
@@ -114,6 +119,49 @@ class TeamGate:
         if msg.info.width and msg.info.height and msg.data and msg.header.frame_id.strip('/') == (
                 'world' if robot == 'world' else robot + '/map'):
             self.sync.observe_map(robot, stamp_s(msg), self.now_s())
+            if self.observed_body and robot in self.nav_maps:
+                self.nav_maps[robot].publish(self.connect_start(robot, msg))
+
+    def connect_start(self, robot, msg):
+        # Only the current, unpadded body can bridge the scanner's near blind
+        # area. Never clear a measured obstacle or persist inferred free cells.
+        info = msg.info
+        q = info.origin.orientation
+        if (not 0 < info.resolution or len(msg.data) != info.width * info.height
+                or any(abs(v) > 1.e-6 for v in (q.x, q.y, q.z))
+                or abs(abs(q.w) - 1.) > 1.e-6):
+            return msg
+        try:
+            tf = self.buffer.lookup_transform(msg.header.frame_id, robot + '/base_footprint', rospy.Time(0))
+        except TransformException:
+            return msg
+        if not -.1 <= self.now_s() - stamp_s(tf) <= .5:
+            return msg
+        p, q = tf.transform.translation, tf.transform.rotation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        c, s = math.cos(yaw), math.sin(yaw)
+        front, rear, half_width = self.observed_body
+        origin, res = info.origin.position, info.resolution
+        radius = math.hypot(max(front, rear), half_width)
+        i0 = max(0, math.floor((p.x - radius - origin.x) / res))
+        j0 = max(0, math.floor((p.y - radius - origin.y) / res))
+        i1 = min(info.width, math.ceil((p.x + radius - origin.x) / res))
+        j1 = min(info.height, math.ceil((p.y + radius - origin.y) / res))
+        if i0 >= i1 or j0 >= j1:
+            return msg
+        x = origin.x + (np.arange(i0, i1) + .5) * res - p.x
+        y = origin.y + (np.arange(j0, j1)[:, None] + .5) * res - p.y
+        along, across = c * x + s * y, -s * x + c * y
+        # Require the entire cell to be inside the body at any orientation.
+        inset = .5 * res * (abs(c) + abs(s))
+        inside = ((along >= -rear + inset) & (along <= front - inset)
+                  & (np.abs(across) <= half_width - inset))
+        data = np.asarray(msg.data, dtype=np.int8).reshape(info.height, info.width).copy()
+        patch = data[j0:j1, i0:i1]
+        patch[inside & (patch == -1)] = 0
+        result = copy.copy(msg)
+        result.data = data.ravel().tolist()
+        return result
 
     def shared_map(self, robot, msg):
         if msg.header.frame_id != robot + '/map' or not (msg.info.width and msg.info.height and msg.data):

@@ -97,7 +97,7 @@ def graph(args, runtime):
         # In a bag scene each planner uses its own live SLAM map. The merged
         # map still serves team coordination, without giving the real robot
         # traversability evidence synthesized by its virtual teammate.
-        maps = 'navigation_map' if site else ('map' if bag_scene or not team else 'shared_map')
+        maps = 'navigation_map' if site or bag_scene else ('shared_map' if team else 'map')
         vehicle_config = runtime / (ns + '_vehicle.yaml')
         vehicle_config.write_text(yaml.safe_dump(vehicle_profile(dimensions, bool(site))))
         if site:
@@ -136,6 +136,7 @@ def graph(args, runtime):
         mask_contract = str(target)
     node(launch, 'hier_explore_bringup', 'team_gate.py', 'team_gate', {
         'course': str(ROOT), 'scene': str(scene), 'site_masks': mask_contract,
+        'observed_body': [dimensions[k] for k in ('front', 'rear', 'half_width')] if bag_scene else [],
         'coordinator_launch': str(runtime / 'coordinator.launch'), 'require_cav': live,
         'use_3d_gain': args.cloud, 'explore': not args.manual,
         'approach_clearance': dimensions['stop_margin'] + dimensions['front'],
