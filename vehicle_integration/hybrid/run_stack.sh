@@ -2,7 +2,13 @@
 set -eo pipefail
 cd "$KIT"
 source "$KIT/../scripts/noetic_env.sh"
-if [[ -n "${CAR_SETUP:-}" && -r "$CAR_SETUP" ]]; then source "$CAR_SETUP" --extend; fi
+case "$1" in
+    inputs|controller)
+        # Only these workers need the vendor CAN feedback message. The
+        # vendor overlay can also shadow Noetic's navigation executables.
+        if [[ -n "${CAR_SETUP:-}" && -r "$CAR_SETUP" ]]; then source "$CAR_SETUP" --extend; fi
+        ;;
+esac
 if [[ ! -r "$KIT/ros1_ws/devel/setup.bash" ]]; then
     echo '缺少实车工作区，请先运行 bash vehicle_field.sh build。' >&2
     exit 2

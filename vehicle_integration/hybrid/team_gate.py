@@ -107,10 +107,12 @@ class TeamGate:
         if isinstance(msg, LaserScan):
             if not msg.ranges:
                 return
-            values = (r for i, r in enumerate(msg.ranges)
-                      if abs(msg.angle_min + i * msg.angle_increment) <= .42 and math.isfinite(r)
-                      and msg.range_min <= r <= msg.range_max)
-            self.scan_clearance[name.split('/')[0]] = min(values, default=math.inf)
+            # A positive infinity is a scan's explicit clear beam up to its
+            # sensor limit. NaN is unobserved and cannot establish clearance.
+            values = (msg.range_max if r == math.inf else r for i, r in enumerate(msg.ranges)
+                      if abs(msg.angle_min + i * msg.angle_increment) <= .42
+                      and (r == math.inf or msg.range_min <= r <= msg.range_max))
+            self.scan_clearance[name.split('/')[0]] = min(values, default=0.)
         if isinstance(msg, PointCloud2) and not (msg.width and msg.height):
             return
         self.sync.observe(name, stamp_s(msg), self.now_s())
